@@ -47,7 +47,7 @@ class BasmalaTests(unittest.TestCase):
         self.assertEqual(gv.strip_basmala("aa bb cc", "aa bb cc"), "aa bb cc")
 
 
-class FetchVerseTextTests(unittest.TestCase):
+class FetchAyahTextsTests(unittest.TestCase):
     TEXTS = {(1, 1): "﻿aa bb cc", (5, 1): "aa bb cc dd ee", (5, 2): "ff",
              (9, 1): "aa bb cc dd"}
 
@@ -58,18 +58,18 @@ class FetchVerseTextTests(unittest.TestCase):
     def _fetch(self, surah, start, end):
         with mock.patch.object(gv, "_fetch_ayah", side_effect=self._fake), \
                 mock.patch.object(gv.time, "sleep"):
-            return gv.fetch_verse_text(surah, start, end)
+            return gv.fetch_ayah_texts(surah, start, end)
 
     def test_strips_the_basmala_from_ayah_one_using_the_sources_own_1_1(self):
-        text, name, name_ar = self._fetch(5, 1, 2)
-        self.assertEqual(text, "dd ee ff")
+        texts, name, name_ar = self._fetch(5, 1, 2)
+        self.assertEqual(texts, ["dd ee", "ff"])
         self.assertEqual((name, name_ar), ("Surah 5", "s5"))
 
     def test_surah_nine_has_no_basmala_to_strip(self):
-        self.assertEqual(self._fetch(9, 1, 1)[0], "aa bb cc dd")
+        self.assertEqual(self._fetch(9, 1, 1)[0], ["aa bb cc dd"])
 
     def test_surah_one_is_kept_whole_and_loses_its_byte_order_mark(self):
-        self.assertEqual(self._fetch(1, 1, 1)[0], "aa bb cc")
+        self.assertEqual(self._fetch(1, 1, 1)[0], ["aa bb cc"])
 
 
 class _Response:
@@ -173,6 +173,51 @@ class ChunkingTests(unittest.TestCase):
                          [(0.0, 0.9), (1.0, 1.9)])
 
 
+class AnchoredTimingTests(unittest.TestCase):
+    # two ayahs of four words each; the second is recited from 4.0s
+    SPANS = [(4, 0.0, 4.0), (4, 4.0, 8.0)]
+    # Whisper heard three of the first ayah's words and two of the second's
+    HEARD = [(0.1, 0.9), (1.5, 2.2), (2.8, 3.8), (4.2, 5.2), (6.0, 7.6)]
+
+    def test_proportional_timing_starts_the_second_ayah_too_early(self):
+        timings = gv.build_whisper_chunk_timings(self.HEARD, 8, words_per_chunk=4)
+        self.assertLess(timings[1][0], 4.0)
+
+    def test_a_missed_word_does_not_pull_the_next_ayah_forward(self):
+        timings = gv.build_whisper_chunk_timings(self.HEARD, 8, words_per_chunk=4, ayah_spans=self.SPANS)
+        self.assertEqual(timings, [(0.1, 3.8), (4.2, 7.6)])
+
+    def test_an_ayah_whisper_heard_nothing_in_is_spread_over_its_span(self):
+        heard = [(0.1, 0.9), (1.0, 1.8)]
+        timings = gv.build_whisper_chunk_timings(
+            heard, 6, words_per_chunk=3, ayah_spans=[(2, 0.0, 2.0), (4, 2.0, 6.0)])
+        self.assertEqual(timings, [(0.1, 3.0), (3.0, 6.0)])
+
+    def test_a_word_that_runs_past_the_last_span_still_belongs_to_the_last_ayah(self):
+        heard = [(0.1, 0.9), (7.9, 8.5)]
+        timings = gv.build_whisper_chunk_timings(
+            heard, 2, words_per_chunk=1, ayah_spans=[(1, 0.0, 4.0), (1, 4.0, 8.0)])
+        self.assertEqual(timings, [(0.1, 0.9), (7.9, 8.5)])
+
+    def test_chunk_starts_never_run_backwards(self):
+        heard = [(0.1, 3.9), (3.5, 4.4), (4.5, 6.0)]
+        timings = gv.build_whisper_chunk_timings(
+            heard, 3, words_per_chunk=1, ayah_spans=[(2, 0.0, 4.0), (1, 4.0, 8.0)])
+        starts = [t[0] for t in timings]
+        self.assertEqual(starts, sorted(starts))
+
+    def test_spans_that_do_not_cover_the_text_are_an_error(self):
+        with self.assertRaises(ValueError):
+            gv.build_whisper_chunk_timings(self.HEARD, 9, ayah_spans=self.SPANS)
+
+    def test_spans_pair_each_ayah_with_its_slice_of_the_audio(self):
+        self.assertEqual(gv._ayah_spans(["aa bb", "cc"], [1.0, 2.0], 3), [(2, 0.0, 1.0), (1, 1.0, 3.0)])
+
+    def test_spans_are_dropped_when_the_counts_and_durations_disagree(self):
+        self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0], 3))
+        self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0, 2.0], 4))
+
+
 class ComposeTests(unittest.TestCase):
     def _compose(self, timings, delay=0.5):
         captured = []
@@ -224,19 +269,20 @@ class BuildOverlaysTests(unittest.TestCase):
 
 
 class ProcessVerseTests(unittest.TestCase):
-    def _run(self, out_dir, number, whisper=None, **kwargs):
+    def _run(self, out_dir, number, whisper=None, ayah_texts=None, durations=None, **kwargs):
         def fake_audio(surah, start, end, reciter, dest):
             with open(dest, "wb") as f:
                 f.write(b"audio")
-            return [4.0], gv.FALLBACK_RECITER
+            return durations or [4.0], gv.FALLBACK_RECITER
 
         compose = mock.Mock(side_effect=lambda *a, **k: open(a[4], "wb").close())
         background = mock.Mock(return_value={"id": 7, "url": "https://example.test/7", "photographer": "Sample"})
         patches = mock.patch.multiple(
             gv,
-            fetch_verse_text=mock.Mock(return_value=(" ".join([PHRASE] * 3), "Sample Surah", PHRASE)),
+            fetch_ayah_texts=mock.Mock(return_value=(ayah_texts or [" ".join([PHRASE] * 3)],
+                                                     "Sample Surah", PHRASE)),
             fetch_audio_with_fallback=fake_audio,
-            get_audio_duration=mock.Mock(return_value=4.0),
+            get_audio_duration=mock.Mock(return_value=sum(durations or [4.0])),
             transcribe_word_timestamps=whisper or mock.Mock(return_value=([(0.2, 0.5)] * 6, 0.2)),
             fetch_background_video=background,
             compose_video=compose,
@@ -258,6 +304,15 @@ class ProcessVerseTests(unittest.TestCase):
         self.assertIsNone(record["translation"])
         self.assertEqual(record["background"]["id"], 7)
         self.assertAlmostEqual(compose.call_args.args[-1], 0.25)
+
+    def test_chunks_are_timed_inside_the_ayah_being_recited(self):
+        words = [(0.1, 0.9), (1.0, 1.8), (2.0, 2.8), (3.0, 3.8), (6.0, 7.8)]
+        with tempfile.TemporaryDirectory() as tmp:
+            _, compose, _ = self._run(
+                tmp, 1, whisper=mock.Mock(return_value=(words, 0.1)),
+                ayah_texts=["aa bb cc dd", "ee ff gg hh"], durations=[4.0, 4.0])
+        timings = compose.call_args.args[2]
+        self.assertEqual(timings[1][0], 6.0)
 
     def test_a_planned_reel_is_named_by_passage_and_has_no_rotation_index(self):
         with tempfile.TemporaryDirectory() as tmp:

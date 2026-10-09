@@ -155,10 +155,11 @@ def strip_basmala(text, basmala):
     return text
 
 
-def fetch_verse_text(surah, ayah_start, ayah_end):
-    """Fetch Arabic (Uthmani) text for a verse range as recited.
+def fetch_ayah_texts(surah, ayah_start, ayah_end):
+    """Fetch the Arabic (Uthmani) text of each ayah in a range, as recited.
 
-    Returns (text, surah_name, surah_name_ar).
+    Returns (texts, surah_name, surah_name_ar) with one string per ayah, so the
+    recitation can be timed ayah by ayah.
     """
     texts = []
     surah_name = ""
@@ -178,10 +179,9 @@ def fetch_verse_text(surah, ayah_start, ayah_end):
         time.sleep(1)
         texts[0] = strip_basmala(texts[0], _clean(_fetch_ayah(1, 1)["text"]))
 
-    arabic_text = " ".join(texts)
-    if not arabic_text:
+    if not any(texts):
         raise RuntimeError(f"no Arabic text returned for {surah}:{ayah_start}-{ayah_end}")
-    return arabic_text, surah_name, surah_name_ar
+    return texts, surah_name, surah_name_ar
 
 
 def fetch_translations(surah, ayah_start, ayah_end):
@@ -428,14 +428,69 @@ def transcribe_word_timestamps(audio_path):
     return word_segments, speech_onset_s
 
 
+def _anchored_word_times(whisper_words, ayah_spans):
+    """Time every text word inside its own ayah's span of the recitation.
+
+    ayah_spans holds (text_word_count, start_s, end_s) per ayah, from the
+    measured audio durations. A Whisper word belongs to the ayah whose span
+    holds its midpoint, and that ayah's text words are mapped onto those words
+    proportionally. A word Whisper missed therefore shifts the timing inside one
+    ayah and never carries into the next, and an ayah Whisper heard nothing in
+    is spread evenly over its span. Returns one (start_s, end_s) per text word.
+    """
+    times = []
+    last = len(ayah_spans) - 1
+    for i, (count, span_start, span_end) in enumerate(ayah_spans):
+        upper = float("inf") if i == last else span_end
+        heard = [w for w in whisper_words if span_start <= (w[0] + w[1]) / 2 < upper]
+        if heard:
+            for first, stop in _map_chunks_to_segments(count, len(heard), 1):
+                times.append((heard[first][0], heard[stop - 1][1]))
+        else:
+            step = (span_end - span_start) / count
+            times.extend((span_start + j * step, span_start + (j + 1) * step) for j in range(count))
+    floor, ordered = 0.0, []
+    for start, end in times:
+        start = max(start, floor)
+        floor = start
+        ordered.append((start, max(end, start)))
+    return ordered
+
+
+def _ayah_spans(ayah_texts, durations, num_text_words):
+    """Pair each ayah's word count with its span of the audio, or None if they disagree.
+
+    The counts and durations come from different downloads; when they do not
+    line up (a mark opening an ayah joins the previous word, a missing duration)
+    the caller times the whole passage by proportional index instead.
+    """
+    counts = [len(overlay.word_units(text)) for text in ayah_texts]
+    if len(durations) != len(counts) or sum(counts) != num_text_words:
+        log("  WARNING: ayah word counts do not match the audio; timing the passage as a whole")
+        return None
+    spans, cursor = [], 0.0
+    for count, duration in zip(counts, durations):
+        spans.append((count, cursor, cursor + duration))
+        cursor += duration
+    return spans
+
+
 def build_whisper_chunk_timings(whisper_segments, num_text_words,
-                                words_per_chunk=WORDS_PER_CHUNK):
+                                words_per_chunk=WORDS_PER_CHUNK, ayah_spans=None):
     """Build chunk timings from Whisper word-level timestamps.
 
-    Uses proportional index mapping to handle tokenization mismatches between
-    Whisper's detected words and the text words.
-    Returns a list of (start_s, end_s) tuples per chunk.
+    Whisper and the text source tokenize Arabic differently, so words are
+    matched by proportional index. With ayah_spans (see _anchored_word_times)
+    the matching happens inside each ayah, which keeps a chunk from starting
+    before the recitation reaches its words. Returns a list of (start_s, end_s)
+    tuples per chunk.
     """
+    if ayah_spans is not None:
+        word_times = _anchored_word_times(whisper_segments, ayah_spans)
+        if len(word_times) != num_text_words:
+            raise ValueError(f"ayah spans cover {len(word_times)} words, the text has {num_text_words}")
+        return [(word_times[i][0], word_times[min(i + words_per_chunk, num_text_words) - 1][1])
+                for i in range(0, num_text_words, words_per_chunk)]
     chunk_ranges = _map_chunks_to_segments(
         num_text_words, len(whisper_segments), words_per_chunk
     )
@@ -614,7 +669,8 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
 
         # 1. Fetch verse text (Arabic only)
         log("  Fetching verse text...")
-        arabic, surah_name, surah_name_ar = fetch_verse_text(surah, ayah, ayah_end)
+        ayah_texts, surah_name, surah_name_ar = fetch_ayah_texts(surah, ayah, ayah_end)
+        arabic = " ".join(ayah_texts)
         time.sleep(API_SLEEP_S)
 
         # 2. Fetch audio from AlQuran Cloud (with fallback reciter)
@@ -657,7 +713,9 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             if not 0.6 <= len(whisper_segments) / num_text_words <= 1.6:
                 log(f"  WARNING: Whisper heard {len(whisper_segments)} words for "
                     f"{num_text_words} text words; chunk timing may drift")
-            chunk_timings = build_whisper_chunk_timings(whisper_segments, num_text_words)
+            ayah_spans = _ayah_spans(ayah_texts, per_ayah_durations, num_text_words)
+            chunk_timings = build_whisper_chunk_timings(
+                whisper_segments, num_text_words, ayah_spans=ayah_spans)
             audio_delay = max(0.0, MIN_AUDIO_DELAY_S + CHUNK_ANTICIPATION_S - speech_onset)
             log(f"  Dynamic audio delay: {audio_delay:.3f}s (speech onset: {speech_onset:.3f}s)")
         video_duration = audio_delay + audio_duration + EXTRA_DURATION_S
