@@ -29,6 +29,20 @@ GRAPH_API_VERSION = "v25.0"
 GRAPH_API = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
 
 
+def graph_get(path, token=None, params=None, timeout=30):
+    """GET a Graph API path with the token in a header, never in the URL.
+
+    A failed request reports only the exception type: requests puts the full URL,
+    query string included, in its error messages.
+    """
+    headers = {"Authorization": f"OAuth {token}"} if token else {}
+    try:
+        return requests.get(f"{GRAPH_API}/{path}", params=params, headers=headers, timeout=timeout)
+    except requests.RequestException as e:
+        print(f"ERROR: request to {path} failed ({type(e).__name__}). Check the network and retry.")
+        sys.exit(1)
+
+
 def main():
     load_dotenv(ENV_PATH)
 
@@ -45,15 +59,15 @@ def main():
 
     # Step 1: Exchange short token for long-lived user token
     print("Exchanging short token for long-lived token...")
-    resp = requests.get(
-        f"{GRAPH_API}/oauth/access_token",
+    # Meta documents this exchange as a GET with the credentials in the query string.
+    resp = graph_get(
+        "oauth/access_token",
         params={
             "grant_type": "fb_exchange_token",
             "client_id": app_id,
             "client_secret": app_secret,
             "fb_exchange_token": short_token,
         },
-        timeout=30,
     )
     if resp.status_code != 200:
         print(f"ERROR: Token exchange failed ({resp.status_code})")
@@ -66,11 +80,7 @@ def main():
 
     # Step 2: Get page access token (permanent)
     print("Fetching page access token...")
-    resp = requests.get(
-        f"{GRAPH_API}/me/accounts",
-        params={"access_token": long_token},
-        timeout=30,
-    )
+    resp = graph_get("me/accounts", token=long_token)
     if resp.status_code != 200:
         print(f"ERROR: Failed to fetch pages ({resp.status_code})")
         print(f"Response: {resp.text[:300]}")
@@ -89,6 +99,9 @@ def main():
         for i, p in enumerate(pages, 1):
             print(f"  {i}. {p['name']} (ID: {p['id']})")
         choice = input(f"Select page (1-{len(pages)}): ").strip()
+        if not choice.isdigit() or not 1 <= int(choice) <= len(pages):
+            print(f"ERROR: enter a number from 1 to {len(pages)}.")
+            sys.exit(1)
         page = pages[int(choice) - 1]
 
     page_token = page["access_token"]
@@ -102,14 +115,7 @@ def main():
 
     # Step 4: Get Instagram Business Account ID
     print("Fetching Instagram Business Account ID...")
-    resp = requests.get(
-        f"{GRAPH_API}/{page_id}",
-        params={
-            "fields": "instagram_business_account",
-            "access_token": page_token,
-        },
-        timeout=30,
-    )
+    resp = graph_get(page_id, token=page_token, params={"fields": "instagram_business_account"})
     if resp.status_code != 200:
         print(f"WARNING: Could not fetch IG account ({resp.status_code})")
         print("You'll need to set IG_USER_ID manually in .env")
@@ -131,11 +137,7 @@ def main():
         ig_user_id = os.environ.get("IG_USER_ID", "")
 
     if ig_user_id:
-        resp = requests.get(
-            f"{GRAPH_API}/{ig_user_id}",
-            params={"fields": "username", "access_token": page_token},
-            timeout=10,
-        )
+        resp = graph_get(ig_user_id, token=page_token, params={"fields": "username"}, timeout=10)
         if resp.status_code == 200:
             username = resp.json().get("username", "unknown")
             print(f"\nSETUP COMPLETE. Instagram account: @{username}")
