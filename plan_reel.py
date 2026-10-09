@@ -36,6 +36,7 @@ from generate_videos import (
     get_audio_duration,
 )
 from generate_verses_json import SCENERY_QUERIES
+from video_record import passage_ref
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
@@ -48,12 +49,6 @@ LEAD_IN_OUTRO_S = AUDIO_DELAY_S + EXTRA_DURATION_S  # lead-in (1.5) + outro (3.0
 
 
 # ── Candidate resolution ─────────────────────────────────────────────────────
-
-def passage_ref(passage):
-    """Format a passage's surah:ayah[-ayah_end] reference."""
-    surah, ayah, ayah_end = passage["surah"], passage["ayah"], passage["ayah_end"]
-    return f"{surah}:{ayah}" if ayah == ayah_end else f"{surah}:{ayah}-{ayah_end}"
-
 
 def resolve_candidates(themes, theme_slug=None, topic=None, list_unverified=False):
     """Return a list of (theme, passage) candidates for the chosen selector.
@@ -224,6 +219,7 @@ def do_pick(candidates, index, reciter, max_seconds, translation, scenery):
         "ayah_end": passage["ayah_end"],
         "name": passage["name"],
         "theme": theme["slug"],
+        "verified": True,
         "reciter": reciter,
         "scenery_query": choose_scenery(passage, scenery),
         "translation": translation,
@@ -245,8 +241,8 @@ def do_pick(candidates, index, reciter, max_seconds, translation, scenery):
     print(f"  Passage: {passage['name']} ({passage_ref(passage)}), reciter {reciter}, "
           f"audio {ev['total']:.1f}s, translation {'on' if translation else 'off'}")
     if passage["ayah"] == 1:
-        print("  Note: passage starts at ayah 1; the recitation may include the basmala, "
-              "so the first ayah's translation can appear during it.")
+        print("  Note: passage starts at ayah 1; the basmala the text source adds to it is "
+              "dropped, because the ayah recitation does not include it.")
     print(f"  Render with: python3 generate_videos.py --plan {plan_path}")
 
 
