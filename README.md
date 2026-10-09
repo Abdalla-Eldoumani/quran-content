@@ -2,7 +2,7 @@
 
 Renders vertical videos (1080x1920) of Quran passages: the Arabic text over scenic footage, timed to a recitation of the same passage. A daily workflow posts one video to Instagram, Facebook, and YouTube. A second mode renders one-off themed reels that add a verbatim English translation.
 
-The text appears about five words at a time, in step with the recitation. Word timing is measured from the audio with Whisper (`faster-whisper`). If Whisper cannot run, the render stops with an error; it never falls back to guessed timing.
+The text appears about five words at a time, in step with the recitation. Word timing is measured from the audio with Whisper (`faster-whisper`), and each group of words is placed inside the ayah being recited, using the length of that ayah's audio, so a word Whisper misses cannot carry the text into the next ayah. If Whisper cannot run, the render stops with an error; it never falls back to guessed timing.
 
 ## What a frame looks like
 
@@ -16,7 +16,7 @@ The Arabic sits on a navy panel (82% opaque) framed by a double gold hairline, w
 | Footer | surah name in Amiri 34 px; English name and reference in Open Sans 26 px; gold diamonds between |
 | Safe band | all text sits between y 220 and y 1560, clear of the Reels and Shorts interface |
 
-The frame is the same for the whole video: only the words and the translation page change. Contrast of the text over the brightest possible footage (white) is 10.1:1 for the ivory and 5.1:1 for the gold, measured from the panel's alpha and colours.
+The frame is the same for the whole video: only the words and the translation page change. Its height comes from the tallest line of the whole video, measured with the font itself, so pause signs and other small high marks stay clear of the star above the text. Contrast of the text over the brightest possible footage (white) is 10.1:1 for the ivory and 5.1:1 for the gold, measured from the panel's alpha and colours.
 
 ## Arabic text layout
 
