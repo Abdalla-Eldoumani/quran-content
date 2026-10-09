@@ -17,6 +17,8 @@ HELLO = "مرحبا"
 WORLD = "بالعالم"
 PHRASE = f"{HELLO} {WORLD}"
 FOOTER = overlay.Footer(PHRASE, "Sample Surah", "1:1")
+# a pause sign rises far above ordinary vowels
+TALL = f"{HELLO} \u06d6 {WORLD}"
 
 
 def _is_presentation_form(ch):
@@ -84,6 +86,25 @@ class TranslationFitTests(unittest.TestCase):
         self.assertEqual(" ".join(" ".join(page) for page in pages), text)
 
 
+class InkTests(unittest.TestCase):
+    def test_a_line_without_tall_marks_keeps_the_standard_extent(self):
+        self.assertEqual(overlay.measure_ink([PHRASE]), overlay.default_ink())
+
+    def test_a_pause_sign_raises_the_extent_above_the_standard(self):
+        self.assertGreater(overlay.measure_ink([TALL]).up, overlay.default_ink().up)
+
+    def test_the_tallest_line_of_a_video_sets_the_extent(self):
+        self.assertEqual(overlay.measure_ink([PHRASE, TALL]), overlay.measure_ink([TALL]))
+
+    def test_a_taller_extent_makes_a_taller_panel_and_leaves_less_for_the_translation(self):
+        ink = overlay.measure_ink([TALL])
+        self.assertGreater(overlay.arabic_panel_height(1, ink), overlay.arabic_panel_height(1))
+        self.assertLess(overlay.translation_text_budget(1, ink), overlay.translation_text_budget(1))
+
+    def test_a_default_frame_carries_the_default_extent(self):
+        self.assertEqual(overlay.make_frame(1).ink, overlay.default_ink())
+
+
 class FrameGeometryTests(unittest.TestCase):
     def test_daily_frame_sits_inside_the_safe_band(self):
         frame = overlay.make_frame(3)
@@ -136,6 +157,35 @@ class RenderTests(unittest.TestCase):
             self.assertGreaterEqual(top, overlay.SAFE_TOP)
             self.assertLessEqual(bottom, overlay.SAFE_BOTTOM)
             self.assertEqual((left, right), (overlay.PANEL_X0, overlay.PANEL_X1))
+
+    def _ivory_rows(self, frame, img, first, last):
+        y0 = frame.arabic_box[1]
+        cx = (frame.arabic_box[0] + frame.arabic_box[2]) // 2
+        rows = []
+        for y in range(y0 + first, y0 + last):
+            for x in range(cx - 300, cx + 300):
+                r, g, b, a = img.getpixel((x, y))
+                if a == 255 and min(r, g, b) > 190:
+                    rows.append(y - y0)
+                    break
+        return rows
+
+    def _render_tall(self, ink):
+        frame = overlay.make_frame(1, ink=ink)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "ov.png")
+            overlay.render_overlay(dest, frame, 1, [TALL], FOOTER)
+            img = Image.open(dest).convert("RGBA")
+            img.load()
+        return frame, img
+
+    def test_a_pause_sign_stays_out_of_the_ornament_row(self):
+        frame, img = self._render_tall(overlay.measure_ink([TALL]))
+        self.assertEqual(self._ivory_rows(frame, img, 8, overlay._ARABIC_PAD_TOP), [])
+
+    def test_the_standard_extent_would_let_the_pause_sign_reach_the_ornament(self):
+        frame, img = self._render_tall(None)
+        self.assertNotEqual(self._ivory_rows(frame, img, 8, overlay._ARABIC_PAD_TOP), [])
 
     def test_panel_body_is_the_navy_fill_at_the_set_opacity(self):
         frame, img = self._render(False)

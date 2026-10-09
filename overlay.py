@@ -44,8 +44,10 @@ SAFE_TOP = 220
 SAFE_BOTTOM = 1560  # the bottom 360px belongs to the platform's caption and buttons
 DAILY_CENTER_Y = 880
 
-_ARABIC_PAD_TOP = 60
+_ARABIC_PAD_TOP = 60  # clears the ornament row at the top of the panel
 _ARABIC_PAD_BOTTOM = 28
+_INK_MARGIN_UP = 4
+_INK_MARGIN_DOWN = 6
 _FOOTER_GAP = 20
 _FOOTER_HEIGHT = 66
 _TRANS_PAD_TOP = 30
@@ -54,7 +56,8 @@ _CREDIT_BLOCK = 61  # gap, rule and the credit line
 
 _RTL = {"direction": "rtl", "language": "ar"}
 
-Frame = namedtuple("Frame", "arabic_box trans_box")
+Frame = namedtuple("Frame", "arabic_box trans_box ink")
+Ink = namedtuple("Ink", "up down")
 Footer = namedtuple("Footer", "surah_name_ar surah_name ref")
 
 
@@ -130,13 +133,35 @@ def wrap_arabic(text, font=None, max_width=TEXT_WIDTH):
     return lines
 
 
-def _arabic_pitch():
+def default_ink():
+    """Room above and below the baseline for an ordinary line of vowelled text."""
     ascent, descent = _arabic_font().getmetrics()
-    return ascent + descent + 12
+    return Ink(ascent + 13, descent - 1)
 
 
-def arabic_panel_height(line_count):
-    return (_ARABIC_PAD_TOP + line_count * _arabic_pitch() + _FOOTER_GAP
+def measure_ink(lines):
+    """Room one line needs above and below its baseline so no mark is clipped or collides.
+
+    Pause signs and small high letters rise well above ordinary vowels (about
+    128px against 88px at the 72px size), so the lines of a video are measured
+    and the panel is sized for the tallest of them. The result is never smaller
+    than default_ink(), which keeps videos without tall marks on the standard
+    geometry.
+    """
+    font = _arabic_font()
+    boxes = [font.getbbox(line, anchor="ms", **_RTL) for line in lines]
+    base = default_ink()
+    return Ink(max(base.up, max(-box[1] for box in boxes) + _INK_MARGIN_UP),
+               max(base.down, max(box[3] for box in boxes) + _INK_MARGIN_DOWN))
+
+
+def _arabic_pitch(ink=None):
+    ink = ink or default_ink()
+    return ink.up + ink.down
+
+
+def arabic_panel_height(line_count, ink=None):
+    return (_ARABIC_PAD_TOP + line_count * _arabic_pitch(ink) + _FOOTER_GAP
             + _FOOTER_HEIGHT + _ARABIC_PAD_BOTTOM)
 
 
@@ -160,11 +185,11 @@ def wrap_latin(text, font, max_width=TEXT_WIDTH):
     return lines
 
 
-def translation_text_budget(max_arabic_lines):
+def translation_text_budget(max_arabic_lines, ink=None):
     """Height left for translation text once the Arabic panel and chrome are placed."""
     band = SAFE_BOTTOM - SAFE_TOP
     chrome = _TRANS_PAD_TOP + _CREDIT_BLOCK + _TRANS_PAD_BOTTOM
-    return band - arabic_panel_height(max_arabic_lines) - PANEL_GAP - chrome
+    return band - arabic_panel_height(max_arabic_lines, ink) - PANEL_GAP - chrome
 
 
 def fit_translation_pages(text, budget):
@@ -191,17 +216,18 @@ def translation_panel_height(line_count, size):
 
 # ── Layout ───────────────────────────────────────────────────────────────────
 
-def make_frame(max_arabic_lines, translation_height=None):
+def make_frame(max_arabic_lines, translation_height=None, ink=None):
     """Place the panels once for a whole video so the frame never moves.
 
     Without a translation the Arabic panel is centered a little above the middle.
     With one, the Arabic panel and translation panel are centered together in the
-    safe band.
+    safe band. ink is the video's measured line extent (see measure_ink).
     """
-    arabic_h = arabic_panel_height(max_arabic_lines)
+    ink = ink or default_ink()
+    arabic_h = arabic_panel_height(max_arabic_lines, ink)
     if translation_height is None:
         y0 = round(DAILY_CENTER_Y - arabic_h / 2)
-        return Frame((PANEL_X0, y0, PANEL_X1, y0 + arabic_h), None)
+        return Frame((PANEL_X0, y0, PANEL_X1, y0 + arabic_h), None, ink)
     group = arabic_h + PANEL_GAP + translation_height
     band = SAFE_BOTTOM - SAFE_TOP
     if group > band:
@@ -209,7 +235,7 @@ def make_frame(max_arabic_lines, translation_height=None):
     y0 = SAFE_TOP + (band - group) // 2
     arabic_box = (PANEL_X0, y0, PANEL_X1, y0 + arabic_h)
     trans_y0 = arabic_box[3] + PANEL_GAP
-    return Frame(arabic_box, (PANEL_X0, trans_y0, PANEL_X1, trans_y0 + translation_height))
+    return Frame(arabic_box, (PANEL_X0, trans_y0, PANEL_X1, trans_y0 + translation_height), ink)
 
 
 # ── Drawing ──────────────────────────────────────────────────────────────────
@@ -236,7 +262,7 @@ def _text(draw, x, baseline, text, font, **extra):
     draw.text((x, baseline), text, font=font, fill=IVORY + (255,), anchor="ms", **extra)
 
 
-def _draw_arabic_panel(draw, box, line_count, lines, footer):
+def _draw_arabic_panel(draw, box, line_count, lines, footer, ink):
     x0, y0, x1, y1 = box
     cx = (x0 + x1) // 2
     draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=PANEL_FILL)
@@ -248,12 +274,11 @@ def _draw_arabic_panel(draw, box, line_count, lines, footer):
         draw.line((cx + sign * 36, star_y, cx + sign * 150, star_y), fill=GOLD + (255,), width=1)
 
     font = _arabic_font()
-    ascent, _ = font.getmetrics()
-    pitch = _arabic_pitch()
+    pitch = _arabic_pitch(ink)
     block_h = len(lines) * pitch
     top = y0 + _ARABIC_PAD_TOP + (line_count * pitch - block_h) // 2
     for i, line in enumerate(lines):
-        _text(draw, cx, top + i * pitch + ascent + 13, line, font, **_RTL)
+        _text(draw, cx, top + i * pitch + ink.up, line, font, **_RTL)
 
     rule_y = y0 + _ARABIC_PAD_TOP + line_count * pitch + _FOOTER_GAP
     draw.line((x0 + 90, rule_y, x1 - 91, rule_y), fill=GOLD + (255,), width=1)
@@ -312,7 +337,7 @@ def render_overlay(dest, frame, line_count, lines, footer, translation=None):
     """
     img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    _draw_arabic_panel(draw, frame.arabic_box, line_count, lines, footer)
+    _draw_arabic_panel(draw, frame.arabic_box, line_count, lines, footer, frame.ink)
     if translation is not None:
         trans_lines, size, credit = translation
         _draw_translation_panel(draw, frame.trans_box, trans_lines, size, credit)
