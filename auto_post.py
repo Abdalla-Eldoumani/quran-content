@@ -225,6 +225,13 @@ def post_to_youtube(video_path, title, description, dry_run=False):
     response = request.execute()
     video_id = response.get("id", "?")
     logger.info(f"YouTube: Uploaded (ID: {video_id}, https://youtu.be/{video_id})")
+    # Uploads from an API project that has not passed the audit are forced private.
+    effective = response.get("status", {}).get("privacyStatus")
+    if effective and effective != "public":
+        logger.warning(
+            f"YouTube: the upload is {effective}, not public. Videos from an unaudited API "
+            "project stay private until the audit is approved (see docs/automation-setup.md)."
+        )
     return True
 
 
