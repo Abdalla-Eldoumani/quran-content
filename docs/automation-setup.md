@@ -1,92 +1,88 @@
-# Automated Daily Posting — Setup Guide
+# Automated Daily Posting: Setup Guide
 
-Set up a GitHub Actions workflow that generates one Quran verse video per day and posts it to Instagram, Facebook, and YouTube.
+Set up a GitHub Actions workflow that renders one Quran passage video per day and posts it to Instagram, Facebook, and YouTube.
 
-**Total cost: $0.** Everything uses free-tier services.
-
-**Setup time:** ~1 hour (one-time).
+Every service used here has a free tier that covers one post a day. Setup takes about an hour, once.
 
 ---
 
 ## How it works
 
 ```
-Every day at a scheduled time:
+Every day at the scheduled time:
 
-  GitHub Actions runner spins up
-    → Checks out your repo
-    → Reads state.json to find which verse is next
-    → Generates a video (scenery + Arabic text + recitation audio)
-    → Posts it as an Instagram Reel via Meta Graph API
-    → Posts it as a Facebook video via Meta Graph API
-    → Uploads it as a YouTube Short via YouTube Data API
-    → Saves progress to state.json
-    → Commits and pushes state.json back to the repo
-    → Shuts down
-
-Total runtime: ~5 minutes per day.
-GitHub Actions free tier: 2,000 minutes/month.
-You'll use ~150 minutes/month. Well within limits.
+  GitHub Actions runner starts
+    -> Checks out the repo
+    -> Reads state.json to find which entry is next
+    -> Renders the video (footage + Arabic text + recitation audio)
+    -> Writes a JSON record beside the video naming its passage
+    -> Posts it as an Instagram Reel through the Meta Graph API
+    -> Posts it as a Facebook video through the Meta Graph API
+    -> Uploads it as a YouTube Short through the YouTube Data API
+    -> Records the result in state.json
+    -> Rebases, commits, and pushes state.json back to the repo
 ```
+
+Title, caption, and description for every post are built from the record beside the video, never from the cursor in `state.json`. A video is always posted under the passage it contains.
+
+The workflow allows 30 minutes per run and one run at a time. GitHub Free includes 2,000 Actions minutes a month for private repositories; check GitHub's billing page for the current allowance.
 
 ---
 
 ## Prerequisites
 
-Before starting, make sure you have:
-
-- A GitHub account (free)
-- An Instagram account set to **Professional** (Creator or Business) — free, switch in Settings → Account
-- A Facebook Page linked to your Instagram account
-- A YouTube channel (any Google account has one)
-- A Pexels API key (you already have this if you've been generating videos)
+- A GitHub account
+- An Instagram account set to **Professional** (Creator or Business); switch in Settings > Account
+- A Facebook Page linked to the Instagram account
+- A YouTube channel
+- A Pexels API key (https://www.pexels.com/api/)
 
 ---
 
-## Step 1: Create a Meta Developer App
+## Step 1: Create a Meta developer app
 
 This gives you API access to post Reels to Instagram and videos to Facebook.
 
 1. Go to **https://developers.facebook.com** and log in with the Facebook account that owns your Page
 2. Click **Create App**
 3. Select **Business** as the app type
-4. Name it anything (e.g., "Quran Daily Posts") and click **Create**
-5. In the app dashboard, click **Add Product** on the left sidebar
+4. Name it anything (for example "Quran Daily Posts") and click **Create**
+5. In the app dashboard, click **Add Product** in the left sidebar
 6. Add **Facebook Login for Business** (click Set Up)
 7. Add **Instagram Graph API** (click Set Up)
-8. Go to **App Settings → Basic** (left sidebar)
-9. Copy your **App ID** and **App Secret** — save them somewhere safe
+8. Go to **App Settings > Basic**
+9. Copy your **App ID** and **App Secret** and keep them somewhere safe
 
 ### Get your access token
 
-10. Go to **Graph API Explorer**: https://developers.facebook.com/tools/explorer/
+10. Open the **Graph API Explorer**: https://developers.facebook.com/tools/explorer/
 11. In the top-right dropdown, select your app
 12. Click **Generate Access Token**
-13. A Facebook login popup appears — approve all requested permissions:
+13. A Facebook login popup appears. Approve all requested permissions:
     - `pages_show_list`
     - `pages_read_engagement`
     - `pages_manage_posts`
     - `instagram_basic`
     - `instagram_content_publish`
-14. Copy the token that appears — this is your **short-lived user token** (expires in ~1 hour)
+14. Copy the token that appears. This is your **short-lived user token** and expires in about an hour.
 
-### Find your Page ID and Instagram User ID
+### Find your Page ID and Instagram user ID
 
-15. In Graph API Explorer, paste this into the query field and click Submit:
+15. In Graph API Explorer, enter this in the query field and click Submit:
     ```
     GET /me/accounts
     ```
-16. Find your Facebook Page in the results. Copy the **id** field — this is your **FB_PAGE_ID**
+16. Find your Facebook Page in the results and copy its **id**. This is your **FB_PAGE_ID**.
 
 17. Now query:
     ```
     GET /{your_page_id}?fields=instagram_business_account
     ```
-18. Copy the **id** inside `instagram_business_account` — this is your **IG_USER_ID**
+18. Copy the **id** inside `instagram_business_account`. This is your **IG_USER_ID**.
 
 ### Convert to a long-lived token
 
-19. Create a `.env` file in your project root with these values:
+19. Create a `.env` file in the project root with these values:
     ```
     META_APP_ID=your_app_id
     META_APP_SECRET=your_app_secret
@@ -94,114 +90,113 @@ This gives you API access to post Reels to Instagram and videos to Facebook.
     IG_USER_ID=from_step_18
     FB_PAGE_ID=from_step_16
     ```
+    `.env` is gitignored. Keep every token out of commits, issue text, and shell history.
 
 20. Run the setup script:
     ```bash
     python3 setup_meta.py
     ```
-    This exchanges your short-lived token for a **permanent page access token** and saves it as `META_ACCESS_TOKEN` in your `.env` file.
+    It exchanges the short-lived token for a page access token and saves it as `META_ACCESS_TOKEN` in `.env`.
 
-21. If it prints your Instagram username, you're good. If it shows an error, double-check that your Instagram is linked to your Facebook Page and that you approved all permissions.
+21. If it prints your Instagram username, the setup worked. If it prints an error, check that the Instagram account is linked to the Facebook Page and that you approved every permission.
+
+The scripts send the token in an `Authorization` header and never put it in a URL. Log output redacts token values and token query parameters.
 
 ---
 
-## Step 2: Set up YouTube API
+## Step 2: Set up the YouTube API
 
-This gives you access to upload Shorts to your YouTube channel.
+This gives you access to upload Shorts to your channel.
 
 1. Go to **https://console.cloud.google.com**
-2. Click **Select a project** → **New Project** → name it (e.g., "Quran Shorts") → **Create**
-3. In the left sidebar, go to **APIs & Services → Library**
-4. Search for **YouTube Data API v3** → click it → click **Enable**
-5. Go to **APIs & Services → Credentials**
-6. Click **Create Credentials → OAuth Client ID**
-7. If prompted to configure the consent screen:
-   - User type: **External** → Create
-   - App name: anything → your email as support email → your email as developer contact
-   - Scopes: skip for now → Save
-   - Test users: add your own Gmail address → Save
-8. Back in Credentials, click **Create Credentials → OAuth Client ID**
-9. Application type: **Desktop app** → name it anything → **Create**
-10. Copy the **Client ID** and **Client Secret**
+2. Click **Select a project**, then **New Project**, name it (for example "Quran Shorts"), and click **Create**
+3. In the left sidebar, go to **APIs & Services > Library**
+4. Search for **YouTube Data API v3**, open it, and click **Enable**
+5. Go to **APIs & Services > Credentials**
+6. If prompted to configure the consent screen:
+   - User type: **External**
+   - App name: anything; your email as support email and as developer contact
+   - Scopes: skip for now
+   - Test users: add your own Google account
+7. Back in Credentials, click **Create Credentials > OAuth client ID**
+8. Application type: **Desktop app**; name it anything; click **Create**
+9. Copy the **Client ID** and **Client Secret**
 
-11. Add them to your `.env`:
+10. Add them to `.env`:
     ```
     YOUTUBE_CLIENT_ID=your_client_id
     YOUTUBE_CLIENT_SECRET=your_client_secret
     ```
 
-12. Run the setup script:
+11. Run the setup script:
     ```bash
     python3 setup_youtube.py
     ```
-    This opens a browser for Google OAuth. Sign in, approve access, and the script saves your `YOUTUBE_REFRESH_TOKEN` to `.env`.
+    It opens a browser for Google sign-in. Approve access and the script saves `YOUTUBE_REFRESH_TOKEN` to `.env`.
 
-13. If it prints your channel name, you're good.
+### Refresh tokens expire after seven days in Testing status
 
-### Important: YouTube's private upload policy
+While the OAuth consent screen is in **Testing** status and the user type is External, Google expires refresh tokens after seven days, and the daily upload then fails with an invalid-grant error. To get a token that keeps working, set the consent screen's publishing status to **In production** (Google Auth Platform > Audience), then run `setup_youtube.py` again. Google may show an unverified-app warning at sign-in; as the owner of the project you can continue past it.
 
-YouTube API projects created after July 2020 default all uploads to **private** until you pass a compliance audit. This means your first uploads will be private even if the code says "public."
+### Uploads stay private until the project passes an audit
 
-To fix this:
-1. Go to **Google Cloud Console → APIs & Services → YouTube Data API v3**
-2. Look for a **Compliance** or **Audit** section
-3. Fill out the questionnaire (it asks what your app does — say "uploads educational Islamic content to my own channel")
-4. Wait for approval (usually 1-3 business days)
+Per YouTube's API revision history (28 July 2020), videos uploaded through `videos.insert` from an unverified API project created after that date are locked to private. The restriction lifts when the project passes a compliance audit. Request it with the [YouTube API Services Audit and Quota Extension Form](https://support.google.com/youtube/contact/yt_api_form). There is no audit page in Google Cloud Console itself.
 
-Until then, your videos upload as private. You can manually set them to public in YouTube Studio. After audit approval, they'll upload as public automatically.
+Until the audit passes, every upload arrives private. You can set videos to public by hand in YouTube Studio.
+
+### Quota
+
+New projects get a default of 100 `videos.insert` calls per day, counted in their own bucket, plus 10,000 units a day for every other method (YouTube Data API quota documentation). One upload a day is far inside that. The quota resets at midnight Pacific time.
 
 ---
 
 ## Step 3: Push to GitHub
 
-1. Create a **private** repository on GitHub (your API tokens will be in the secrets, but still keep it private)
+1. Create a **private** repository on GitHub
 
-2. Push your project:
+2. Push the project to it:
    ```bash
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
    git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
-   git push -u origin main
+   git push -u origin master
    ```
+   If your default branch has another name, change the `branches` line in `.github/workflows/ci.yml` to match. The daily workflow pushes to whichever branch it runs on.
 
-3. Go to your repo on GitHub → **Settings → Secrets and variables → Actions**
+3. Go to your repo on GitHub, then **Settings > Secrets and variables > Actions**
 
-4. Add each of these as a **Repository Secret** (click "New repository secret" for each):
+4. Add each of these as a **repository secret**:
 
    | Secret name | Value |
    |---|---|
    | `PEXELS_API_KEY` | Your Pexels API key |
-   | `META_ACCESS_TOKEN` | The permanent page token from setup_meta.py |
+   | `META_ACCESS_TOKEN` | The page token from `setup_meta.py` |
    | `IG_USER_ID` | Your Instagram Business Account ID |
    | `FB_PAGE_ID` | Your Facebook Page ID |
    | `YOUTUBE_CLIENT_ID` | Your YouTube OAuth Client ID |
    | `YOUTUBE_CLIENT_SECRET` | Your YouTube OAuth Client Secret |
-   | `YOUTUBE_REFRESH_TOKEN` | The refresh token from setup_youtube.py |
+   | `YOUTUBE_REFRESH_TOKEN` | The refresh token from `setup_youtube.py` |
 
-5. Go to **Settings → Actions → General** → under "Workflow permissions," select **Read and write permissions** and check **Allow GitHub Actions to create and approve pull requests** → Save. (This lets the workflow commit state.json updates.)
+The workflow file declares `contents: write` for itself, which is what lets it push the `state.json` update. The repository's default workflow permission can stay on read-only. The `ci.yml` workflow reads the repo and nothing else, and uses no secrets.
 
 ---
 
 ## Step 4: Enable the workflow
 
-1. Go to your repo → **Actions** tab
-2. You should see the "Daily Quran Post" workflow
-3. Click **Enable workflow** if prompted
-4. To test it immediately: click **Run workflow → Run workflow**
-5. Watch the run. If it succeeds, check your Instagram, Facebook, and YouTube for the new post.
+1. Go to your repo's **Actions** tab
+2. Select **Daily Quran Post**. If the workflow is disabled, GitHub shows an **Enable workflow** button.
+3. To test it immediately, choose **Run workflow**
+4. Watch the run. If it succeeds, check Instagram, Facebook, and YouTube for the new post.
 
-The workflow runs daily at 2 PM UTC by default (8 AM Calgary time). To change the schedule, edit the `cron` line in `.github/workflows/daily_post.yml`:
+GitHub also disables scheduled workflows in a repository with no activity for 60 days; pushing a commit or enabling the workflow again restores the schedule.
+
+The workflow runs daily at 14:00 UTC, which is 8 AM in Calgary during daylight time and 7 AM otherwise. To change the schedule, edit the `cron` line in `.github/workflows/daily_post.yml`:
 
 ```yaml
-# Some examples:
-cron: '0 14 * * *'   # 2 PM UTC (default)
-cron: '0 6 * * *'    # 6 AM UTC
-cron: '30 17 * * *'  # 5:30 PM UTC
+cron: '0 14 * * *'   # 14:00 UTC (default)
+cron: '0 6 * * *'    # 06:00 UTC
+cron: '30 17 * * *'  # 17:30 UTC
 ```
 
-Use https://crontab.guru to build your preferred schedule.
+Use https://crontab.guru to build a schedule.
 
 ---
 
@@ -209,48 +204,51 @@ Use https://crontab.guru to build your preferred schedule.
 
 After the first successful run:
 
-- **Instagram**: Check your profile for the new Reel
-- **Facebook**: Check your Page for the new video
-- **YouTube**: Check YouTube Studio for the new Short (may be private until audit passes)
-- **state.json**: Should show `next_index: 1` and a history entry
+- **Instagram**: the profile shows the new Reel
+- **Facebook**: the Page shows the new video
+- **YouTube**: YouTube Studio shows the new Short (private until the audit passes)
+- **state.json**: `next_index` and `next_post_index` have each moved forward by one, and the history has an entry naming the passage
 
-To monitor ongoing runs:
-- Go to your repo → **Actions** tab → you'll see each daily run with its status
-- If a run fails, click into it to see the error logs
-- GitHub sends email notifications for failed workflows by default
+To watch ongoing runs, open the **Actions** tab. A failed run shows its log, and GitHub emails you about failed workflows by default.
 
 ---
 
 ## Troubleshooting
 
+**"Pillow has no raqm, fribidi support, which Arabic text needs"**
+- Pillow draws Arabic only through its Raqm layout engine, and the render stops without it. On Linux install `libfribidi0`; on macOS `brew install fribidi`; on Windows use WSL. The workflow installs `libfribidi0` itself.
+
+**"Whisper timing failed"**
+- Word timing is required, so the run stops instead of posting text that is out of step with the recitation. Look at the log line that follows for the cause. `av` must stay at the version in `requirements.txt`: `faster-whisper` 1.2.1 cannot open audio with `av` 19.
+
 **"Instagram container status is ERROR"**
-- The video might be too large or in an unsupported format. Check that it's H.264 MP4, under 100MB, and under 90 seconds.
-- ERROR is usually transient processing. The script uploads the file directly through Meta's resumable endpoint (no public URL), polls up to 30 times, and aborts without publishing on ERROR. Retry once before investigating.
+- Meta's Reels specification asks for MP4 or MOV, H.264 with 4:2:0 chroma, AAC at 128 kbps, 23 to 60 fps, the `moov` atom at the front of the file, a duration from 3 seconds to 15 minutes, and at most 300 MB. The renderer produces that format.
+- The script uploads the file directly through Meta's resumable endpoint (no public URL), polls up to 30 times, and stops without publishing on ERROR. Retry once before investigating.
 
 **"Meta token invalid"**
-- Page access tokens from the page token flow should be permanent, but if yours stops working, re-run `setup_meta.py` to get a fresh one. Then update the `META_ACCESS_TOKEN` secret in GitHub.
+- Page access tokens from the page token flow should not expire, but if yours stops working, run `setup_meta.py` again and update the `META_ACCESS_TOKEN` secret.
 
 **"YouTube upload quota exceeded"**
-- The free YouTube API quota allows ~6 uploads per day (each upload costs ~1,600 units out of a 10,000 daily quota). One upload per day is well within limits.
-- If you've been testing heavily, wait until the quota resets (midnight Pacific time).
+- The default is 100 uploads a day, so this means something else is uploading with the same project. Quota resets at midnight Pacific time.
+
+**"YouTube invalid_grant"**
+- The refresh token expired or was revoked. If the consent screen is in Testing status, tokens last seven days; see Step 2.
 
 **"YouTube video uploaded as private"**
-- Complete the compliance audit in Google Cloud Console (see Step 2 above).
-- Or manually set videos to public in YouTube Studio until the audit passes.
+- The project has not passed the compliance audit. See Step 2.
 
 **"Pexels returned no results"**
-- The script has a fallback query ("ocean waves aerial"). If that also fails, the Pexels API might be temporarily down. The workflow will retry the next day.
+- The script falls back to the query "ocean waves aerial". If that also fails, Pexels may be down; the next day's run tries again.
 
 **"GitHub Actions workflow not running"**
-- Go to Actions tab and make sure the workflow is enabled
-- Check that the repo has Actions enabled (Settings → Actions → General)
-- Scheduled workflows may be disabled if the repo has no activity for 60 days — push a commit to re-enable
+- Check that the workflow is enabled in the Actions tab and that Actions is allowed in Settings > Actions > General.
+- A repository with no activity for 60 days has its scheduled workflows disabled.
 
 ---
 
 ## Planned reel delivery (optional)
 
-The planned-reel workflow (see the README) emails a finished reel to you for review with `deliver_reel.py`, which reads five SMTP variables from the environment or `.env`. The committed `.env.example` does not list them, so add them to your `.env`:
+The planned-reel mode (see the README) emails a finished reel to you for review with `deliver_reel.py`. It reads five variables from the environment or `.env`, listed in `.env.example`:
 
 ```
 SMTP_HOST=
@@ -260,38 +258,34 @@ SMTP_PASS=
 DELIVER_TO=
 ```
 
-- `SMTP_HOST` - mail server hostname, for example `smtp.gmail.com`
-- `SMTP_PORT` - the STARTTLS port, usually `587`
-- `SMTP_USER` - the sending account's address
-- `SMTP_PASS` - an app password for that account (for Gmail, create one under Google Account, Security, App passwords), never the login password
-- `DELIVER_TO` - the address that receives the reel for review
+- `SMTP_HOST`: mail server hostname, for example `smtp.gmail.com`
+- `SMTP_PORT`: `465` for implicit TLS, or a STARTTLS port such as `587`
+- `SMTP_USER`: the sending account's address
+- `SMTP_PASS`: an app password for that account, never the login password
+- `DELIVER_TO`: the address that receives the reel for review
 
-`deliver_reel.py` attaches the mp4 when it is under 22MB and otherwise emails the caption with the file's local path. These variables are used only for local review delivery, not by the daily GitHub Actions pipeline.
+The server certificate and hostname are always verified, and the login is only attempted on an encrypted connection. `deliver_reel.py` attaches the mp4 when it is under 22 MB and otherwise emails the caption with the file's local path. These variables are used only for local review delivery, not by the daily workflow.
 
 ---
 
-## What this costs
+## Costs
 
-| Service | Free tier | Your usage | Cost |
+| Service | Free allowance | Daily use | Cost |
 |---|---|---|---|
-| GitHub Actions | 2,000 min/month | ~150 min/month | $0 |
-| Pexels API | 200 req/hour | ~5 req/day | $0 |
-| AlQuran Cloud API | Unlimited | ~5 req/day | $0 |
-| Quran.com API | Unlimited | ~1 req/day | $0 |
-| Meta Graph API | Unlimited | 1 post/day | $0 |
-| YouTube Data API | 10,000 units/day | ~1,600 units/day | $0 |
-| **Total** | | | **$0** |
+| GitHub Actions | 2,000 min/month (private repos) | one run, 30 min cap | $0 |
+| Pexels API | 200 requests/hour | a few requests | $0 |
+| AlQuran Cloud API | no key required | a few requests per ayah | $0 |
+| Meta Graph API | no charge | 1 post to each of 2 surfaces | $0 |
+| YouTube Data API | 100 `videos.insert` calls/day | 1 upload | $0 |
 
 ---
 
 ## Maintaining long-term
 
-With 1,282 verses in `verses.json`, the system loops through all of them before repeating. At one video per day, that's about **3.5 years** before any verse repeats.
+With 1,282 entries in `verses.json`, the rotation covers all of them before any repeats. At one video per day that is about 3.5 years.
 
-The only maintenance you might need:
-- If Meta changes their API (rare, they version it) — update the API version in auto_post.py
-- If YouTube token expires (shouldn't with a refresh token, but check if uploads start failing)
-- If you want to add more verses — edit `generate_verses_json.py` and regenerate
-- If you want to change reciters or scenery — same, edit the generator and re-run
-
-Beyond that, the pipeline runs daily with no intervention needed.
+Routine maintenance:
+- When Meta retires an API version, change `GRAPH_API_VERSION` in both `auto_post.py` and `setup_meta.py`.
+- If YouTube uploads start failing with `invalid_grant`, issue a new refresh token with `setup_youtube.py`.
+- To add entries, edit `generate_verses_json.py` and rerun it. This reorders the rotation, so check the cursors in `state.json` afterwards.
+- To change reciters or footage queries, edit the same generator and rerun it.
