@@ -1,0 +1,297 @@
+"""Tests for the video pipeline with every network, Whisper and ffmpeg boundary mocked.
+
+Text fixtures are placeholder tokens and neutral phrases written as escapes; no
+religious text appears in this file.
+"""
+
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import generate_videos as gv
+
+HELLO = "مرحبا"
+WORLD = "بالعالم"
+PHRASE = f"{HELLO} {WORLD}"
+VERSE = {"surah": 5, "ayah": 1, "ayah_end": 1, "name": "Sample Name",
+         "reciter": "ar.husary", "scenery_query": "sea"}
+
+
+_log_patch = mock.patch.object(gv, "log")
+
+
+def setUpModule():
+    _log_patch.start()
+
+
+def tearDownModule():
+    _log_patch.stop()
+
+
+class BasmalaTests(unittest.TestCase):
+    def test_drops_the_prefix_the_source_adds(self):
+        self.assertEqual(gv.strip_basmala("aa bb cc dd", "aa bb cc"), "dd")
+
+    def test_compares_base_letters_not_marks(self):
+        self.assertEqual(gv.strip_basmala("áa bb cc dd", "aa bb cc"), "dd")
+
+    def test_folds_alef_wasla_to_alef(self):
+        self.assertEqual(gv._skeleton("ٱb"), gv._skeleton("اb"))
+
+    def test_leaves_other_text_alone(self):
+        self.assertEqual(gv.strip_basmala("xx yy zz", "aa bb"), "xx yy zz")
+
+    def test_a_text_that_is_only_the_prefix_is_kept(self):
+        self.assertEqual(gv.strip_basmala("aa bb cc", "aa bb cc"), "aa bb cc")
+
+
+class FetchVerseTextTests(unittest.TestCase):
+    TEXTS = {(1, 1): "﻿aa bb cc", (5, 1): "aa bb cc dd ee", (5, 2): "ff",
+             (9, 1): "aa bb cc dd"}
+
+    def _fake(self, surah, ayah):
+        return {"text": self.TEXTS[(surah, ayah)],
+                "surah": {"englishName": f"Surah {surah}", "name": f"s{surah}"}}
+
+    def _fetch(self, surah, start, end):
+        with mock.patch.object(gv, "_fetch_ayah", side_effect=self._fake), \
+                mock.patch.object(gv.time, "sleep"):
+            return gv.fetch_verse_text(surah, start, end)
+
+    def test_strips_the_basmala_from_ayah_one_using_the_sources_own_1_1(self):
+        text, name, name_ar = self._fetch(5, 1, 2)
+        self.assertEqual(text, "dd ee ff")
+        self.assertEqual((name, name_ar), ("Surah 5", "s5"))
+
+    def test_surah_nine_has_no_basmala_to_strip(self):
+        self.assertEqual(self._fetch(9, 1, 1)[0], "aa bb cc dd")
+
+    def test_surah_one_is_kept_whole_and_loses_its_byte_order_mark(self):
+        self.assertEqual(self._fetch(1, 1, 1)[0], "aa bb cc")
+
+
+class _Response:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+class TranslationTests(unittest.TestCase):
+    def _get(self, texts):
+        def fake(url, timeout):
+            ayah = int(url.rsplit(":", 1)[1].split("/")[0])
+            return _Response({"data": {"text": texts[ayah], "edition": {"englishName": "Sample Edition"}}})
+        return fake
+
+    def test_returns_verbatim_text_and_the_edition_the_api_names(self):
+        with mock.patch.object(gv.requests, "get", side_effect=self._get({3: " One. ", 4: "Two."})), \
+                mock.patch.object(gv.time, "sleep"):
+            translations, credit = gv.fetch_translations(2, 3, 4)
+        self.assertEqual(translations, {3: "One.", 4: "Two."})
+        self.assertEqual(credit, "Sample Edition")
+
+    def test_an_empty_translation_aborts_the_reel(self):
+        with mock.patch.object(gv.requests, "get", side_effect=self._get({3: "  "})):
+            with self.assertRaisesRegex(RuntimeError, "empty"):
+                gv.fetch_translations(2, 3, 3)
+
+
+class AudioFallbackTests(unittest.TestCase):
+    def test_reports_the_fallback_reciter_when_the_first_fails(self):
+        calls = []
+
+        def fake(surah, start, end, reciter, dest):
+            calls.append(reciter)
+            if reciter == "ar.husary":
+                raise RuntimeError("no audio")
+            return [3.0]
+
+        with mock.patch.object(gv, "fetch_audio", side_effect=fake):
+            durations, used = gv.fetch_audio_with_fallback(5, 1, 1, "ar.husary", "x.mp3")
+        self.assertEqual((durations, used), ([3.0], gv.FALLBACK_RECITER))
+        self.assertEqual(calls, ["ar.husary", gv.FALLBACK_RECITER])
+
+    def test_the_fallback_reciter_failing_is_an_error(self):
+        with mock.patch.object(gv, "fetch_audio", side_effect=RuntimeError("down")):
+            with self.assertRaises(RuntimeError):
+                gv.fetch_audio_with_fallback(5, 1, 1, gv.FALLBACK_RECITER, "x.mp3")
+
+
+class WhisperTests(unittest.TestCase):
+    class _Word:
+        def __init__(self, start, end):
+            self.start, self.end = start, end
+
+    class _Segment:
+        def __init__(self, words):
+            self.words = words
+
+    class _Model:
+        def __init__(self, segments):
+            self._segments = segments
+
+        def transcribe(self, *args, **kwargs):
+            return iter(self._segments), None
+
+    def test_returns_word_times_and_the_speech_onset(self):
+        words = [self._Word(0.4, 0.7), self._Word(0.8, 1.1)]
+        model = self._Model([self._Segment(words)])
+        with mock.patch.object(gv, "get_whisper_model", return_value=model):
+            segments, onset = gv.transcribe_word_timestamps("a.mp3")
+        self.assertEqual(segments, [(0.4, 0.7), (0.8, 1.1)])
+        self.assertEqual(onset, 0.4)
+
+    def test_a_model_that_cannot_run_is_fatal_and_says_why(self):
+        with mock.patch.object(gv, "get_whisper_model", side_effect=TypeError("metadata_errors")):
+            with self.assertRaisesRegex(RuntimeError, "Whisper timing failed: TypeError: metadata_errors"):
+                gv.transcribe_word_timestamps("a.mp3")
+
+    def test_hearing_no_words_is_fatal(self):
+        with mock.patch.object(gv, "get_whisper_model", return_value=self._Model([])):
+            with self.assertRaisesRegex(RuntimeError, "no words detected"):
+                gv.transcribe_word_timestamps("a.mp3")
+
+
+class ChunkingTests(unittest.TestCase):
+    def test_chunks_keep_marks_with_their_word(self):
+        self.assertEqual(gv.split_into_chunks("a b c d e * f g"), ["a b c d e *", "f g"])
+
+    def test_chunk_to_segment_mapping_covers_every_segment_proportionally(self):
+        ranges = gv._map_chunks_to_segments(num_text_words=10, num_segments=8, words_per_chunk=5)
+        self.assertEqual(ranges, [(0, 4), (4, 8)])
+
+    def test_chunk_timings_run_from_first_to_last_word_of_each_chunk(self):
+        segments = [(0.0, 0.4), (0.5, 0.9), (1.0, 1.4), (1.5, 1.9)]
+        self.assertEqual(gv.build_whisper_chunk_timings(segments, 4, words_per_chunk=2),
+                         [(0.0, 0.9), (1.0, 1.9)])
+
+
+class ComposeTests(unittest.TestCase):
+    def _compose(self, timings, delay=0.5):
+        captured = []
+        with mock.patch.object(gv, "_run_ffmpeg", side_effect=captured.append):
+            gv.compose_video("bg.mp4", [f"ov{i}.png" for i in range(len(timings))], timings,
+                             "a.mp3", "out.mp4", 10.0, delay)
+        return captured[0]
+
+    def test_an_overlay_turns_off_when_the_next_one_turns_on(self):
+        cmd = self._compose([(0.0, 5.0), (2.0, 6.0)])
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("gte(t,0.350)*lt(t,2.350)", graph)
+        self.assertIn("gte(t,2.350)*lt(t,6.500)", graph)
+
+    def test_encode_settings_follow_the_reels_spec(self):
+        cmd = self._compose([(0.0, 1.0)])
+        self.assertIn("+faststart", cmd)
+        self.assertEqual(cmd[cmd.index("-b:a") + 1], "128k")
+        self.assertIn("fps=30", cmd[cmd.index("-filter_complex") + 1])
+
+    def test_an_overlay_that_would_never_show_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no time"):
+            self._compose([(2.0, 1.0)])
+
+
+class BuildOverlaysTests(unittest.TestCase):
+    FOOTER = gv.overlay.Footer(PHRASE, "Sample Surah", "5:10-11")
+
+    def test_daily_overlays_follow_the_chunk_timings(self):
+        timings = [(0.2, 2.0), (2.2, 4.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths, out = gv.build_overlays([PHRASE, PHRASE], timings, 4.0, self.FOOTER, tmp)
+            self.assertEqual(out, timings)
+            self.assertTrue(all(os.path.getsize(p) > 0 for p in paths))
+
+    def test_translation_switches_exactly_on_the_ayah_boundary(self):
+        timings = [(0.1, 2.0), (2.2, 4.5)]
+        translation = ([2.0, 3.0], 10, {10: "One short line.", 11: "Another short line."}, "Sample Edition")
+        with tempfile.TemporaryDirectory() as tmp:
+            paths, out = gv.build_overlays([PHRASE, PHRASE], timings, 5.0, self.FOOTER, tmp,
+                                           translation=translation)
+            self.assertEqual(len(paths), len(out))
+        self.assertEqual(out[0][0], 0.1)
+        self.assertEqual(out[-1][1], 5.0)
+        for (start, end), (next_start, _) in zip(out, out[1:]):
+            self.assertLess(start, end)
+            self.assertLessEqual(end, next_start)
+        self.assertIn((2.0, 2.2), out)
+
+
+class ProcessVerseTests(unittest.TestCase):
+    def _run(self, out_dir, number, whisper=None, **kwargs):
+        def fake_audio(surah, start, end, reciter, dest):
+            with open(dest, "wb") as f:
+                f.write(b"audio")
+            return [4.0], gv.FALLBACK_RECITER
+
+        compose = mock.Mock(side_effect=lambda *a, **k: open(a[4], "wb").close())
+        background = mock.Mock(return_value={"id": 7, "url": "https://example.test/7", "photographer": "Sample"})
+        patches = mock.patch.multiple(
+            gv,
+            fetch_verse_text=mock.Mock(return_value=(" ".join([PHRASE] * 3), "Sample Surah", PHRASE)),
+            fetch_audio_with_fallback=fake_audio,
+            get_audio_duration=mock.Mock(return_value=4.0),
+            transcribe_word_timestamps=whisper or mock.Mock(return_value=([(0.2, 0.5)] * 6, 0.2)),
+            fetch_background_video=background,
+            compose_video=compose,
+            verify_video_has_audio=mock.Mock(),
+        )
+        with patches, mock.patch.object(gv.time, "sleep"):
+            path = gv.process_verse(VERSE, number, 1282, output_dir=out_dir, **kwargs)
+        return path, compose, background
+
+    def test_names_the_file_by_position_and_records_what_it_contains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, compose, _ = self._run(tmp, 3)
+            self.assertEqual(os.path.basename(path), "verse_0003_5_1.mp4")
+            with open(os.path.join(tmp, "verse_0003_5_1.json"), encoding="utf-8") as f:
+                record = json.load(f)
+        self.assertEqual((record["surah"], record["ayah"], record["index"]), (5, 1, 2))
+        self.assertEqual(record["reciter"], "ar.husary")
+        self.assertEqual(record["reciter_used"], gv.FALLBACK_RECITER)
+        self.assertIsNone(record["translation"])
+        self.assertEqual(record["background"]["id"], 7)
+        self.assertAlmostEqual(compose.call_args.args[-1], 0.25)
+
+    def test_a_planned_reel_is_named_by_passage_and_has_no_rotation_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, _ = self._run(tmp, None)
+            self.assertEqual(os.path.basename(path), "reel_5_1.mp4")
+            with open(os.path.join(tmp, "reel_5_1.json"), encoding="utf-8") as f:
+                self.assertIsNone(json.load(f)["index"])
+
+    def test_whisper_failure_stops_the_video_before_any_footage_is_fetched(self):
+        failing = mock.Mock(side_effect=RuntimeError("Whisper timing failed: boom"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "Whisper timing failed"):
+                self._run(tmp, 1, whisper=failing)
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_the_duration_budget_stops_an_over_long_reel_before_whisper_runs(self):
+        whisper = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "over the 5s budget"):
+                self._run(tmp, None, whisper=whisper, max_total_s=5)
+        whisper.assert_not_called()
+
+
+class RenderPlanTests(unittest.TestCase):
+    def test_a_plan_whose_passage_is_not_verified_is_refused(self):
+        plan = {"surah": 5, "ayah": 1, "ayah_end": 1, "name": "Sample", "reciter": "ar.husary",
+                "scenery_query": "sea"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "reel_plan.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(plan, f)
+            with self.assertRaisesRegex(RuntimeError, "not verified"):
+                gv.render_plan(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
