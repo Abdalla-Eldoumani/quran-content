@@ -28,6 +28,7 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 import requests
 
 import theme_lib
+from generate_verses_json import SCENERY_QUERIES
 from generate_videos import (
     ALQURAN_API_BASE,
     API_SLEEP_S,
@@ -35,7 +36,6 @@ from generate_videos import (
     EXTRA_DURATION_S,
     get_audio_duration,
 )
-from generate_verses_json import SCENERY_QUERIES
 from video_record import passage_ref
 
 # ── Constants ────────────────────────────────────────────────────────────────
