@@ -13,6 +13,9 @@ Prerequisites:
   5. OAuth consent screen: add your own email as a Test User
      (APIs & Services > OAuth consent screen > Test users > Add users)
      Without this, you'll get "Error 403: access_denied" even as the project owner.
+  6. Once the token is saved, set the consent screen's publishing status to
+     In production. Google expires refresh tokens after 7 days while an
+     external app is in Testing, which silently breaks the daily upload.
 """
 
 import sys
@@ -25,10 +28,8 @@ except ImportError:
 
 try:
     from google_auth_oauthlib.flow import InstalledAppFlow
-    from googleapiclient.discovery import build
 except ImportError:
-    print("Missing Google API packages. Install with:")
-    print("  pip install google-auth-oauthlib google-api-python-client")
+    print("Missing google-auth-oauthlib. Install with: pip install google-auth-oauthlib")
     sys.exit(1)
 
 import os
@@ -84,38 +85,28 @@ def main():
     set_key(ENV_PATH, "YOUTUBE_REFRESH_TOKEN", credentials.refresh_token)
     print("Saved YOUTUBE_REFRESH_TOKEN to .env")
 
-    # Test by fetching channel info
-    print("\nTesting credentials...")
-    try:
-        youtube = build("youtube", "v3", credentials=credentials)
-        resp = youtube.channels().list(part="snippet", mine=True).execute()
-        items = resp.get("items", [])
-        if items:
-            channel_name = items[0]["snippet"]["title"]
-            print(f"Authenticated as: {channel_name}")
-        else:
-            print("WARNING: No YouTube channel found for this account.")
-            print("Create a channel at https://www.youtube.com/create_channel")
-    except Exception as e:
-        print(f"WARNING: Channel test failed: {e}")
-        print("The refresh token was saved and may still work for uploads.")
+    # The upload scope cannot read channel details, so a channel lookup would
+    # fail with a permission error. The first upload is the real credential test.
+    print("The upload scope cannot list channels, so these credentials are first")
+    print("exercised by an upload. Check the video's visibility after the first one.")
 
-    # Compliance warning
     print("\n" + "=" * 60)
-    print("IMPORTANT: YouTube API Compliance Audit")
+    print("Before the first scheduled upload")
     print("=" * 60)
     print("""
-If your API project was created after July 28, 2020, uploaded
-videos will default to PRIVATE until you pass a compliance audit.
+1. Publishing status. While the OAuth consent screen is in Testing, Google
+   expires this refresh token after 7 days. Set it to In production
+   (OAuth consent screen, publishing status).
 
-To request an audit:
-  1. Go to Google Cloud Console
-  2. APIs & Services > YouTube Data API v3
-  3. Click "Compliance" in the left sidebar
-  4. Fill out the audit form
+2. Visibility. Per Google's API revision history (28 July 2020), videos
+   uploaded with videos.insert from an unverified API project created after
+   that date are restricted to private viewing until the project passes a
+   compliance audit. If the first upload is private, submit the
+   "YouTube API Services - Audit and Quota Extension Form":
+     https://support.google.com/youtube/contact/yt_api_form
 
-Until the audit passes, videos will upload successfully but
-remain private. This is a YouTube policy, not a bug.
+3. Quota. The default is 100 videos.insert calls per day, far above one
+   upload a day.
 """)
 
     print("Next steps:")
