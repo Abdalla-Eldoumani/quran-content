@@ -9,9 +9,9 @@ comes from environment variables only; no credential is ever printed.
 
 import argparse
 import io
-import json
 import os
 import smtplib
+import ssl
 import sys
 from email.message import EmailMessage
 from email.utils import make_msgid
@@ -28,30 +28,35 @@ try:
 except ImportError:
     pass
 
+from video_record import passage_ref, read_record
+
 # ── Constants ────────────────────────────────────────────────────────────────
 
 REQUIRED_ENV = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "DELIVER_TO")
 SIZE_LIMIT_BYTES = 22 * 1024 * 1024  # attach below this; note the path at or above
+SMTP_SSL_PORT = 465
 
 
 # ── Reel directory helpers ───────────────────────────────────────────────────
 
 def find_mp4(reel_dir):
-    """Return the single mp4 in the reel directory, or None."""
+    """Return the single mp4 in the reel directory, or None.
+
+    Raises ValueError when there is more than one, because picking one would
+    email a video the caption may not describe.
+    """
     mp4s = sorted(f for f in os.listdir(reel_dir) if f.lower().endswith(".mp4"))
+    if len(mp4s) > 1:
+        raise ValueError(f"more than one mp4 in {reel_dir}: {', '.join(mp4s)}")
     return os.path.join(reel_dir, mp4s[0]) if mp4s else None
 
 
-def build_subject(reel_dir):
-    """Build the email subject from reel_plan.json, falling back to the dir name."""
-    plan_path = os.path.join(reel_dir, "reel_plan.json")
-    if os.path.isfile(plan_path):
+def build_subject(reel_dir, mp4_path=None):
+    """Build the email subject from the record beside the mp4, falling back to the dir name."""
+    if mp4_path:
         try:
-            with open(plan_path, "r", encoding="utf-8") as f:
-                plan = json.load(f)
-            surah, ayah, ayah_end = plan["surah"], plan["ayah"], plan["ayah_end"]
-            ref = f"{surah}:{ayah}" if ayah == ayah_end else f"{surah}:{ayah}-{ayah_end}"
-            return f"Planned reel: {plan['name']} ({ref})"
+            record = read_record(mp4_path)
+            return f"Planned reel: {record['name']} ({passage_ref(record)})"
         except (OSError, ValueError, KeyError):
             pass
     return f"Planned reel: {os.path.basename(os.path.normpath(reel_dir))}"
@@ -75,7 +80,7 @@ def build_message(reel_dir, smtp_user, deliver_to):
     msg = EmailMessage()
     msg["From"] = smtp_user
     msg["To"] = deliver_to
-    msg["Subject"] = build_subject(reel_dir)
+    msg["Subject"] = build_subject(reel_dir, mp4_path)
     msg["Message-ID"] = make_msgid()
 
     if size < SIZE_LIMIT_BYTES:
@@ -95,9 +100,20 @@ def build_message(reel_dir, smtp_user, deliver_to):
 
 
 def send_message(msg, host, port, user, password):
-    """Send the message over SMTP with STARTTLS. Returns the Message-ID on success."""
-    with smtplib.SMTP(host, port, timeout=30) as server:
-        server.starttls()
+    """Send the message over verified TLS. Returns the Message-ID on success.
+
+    Port 465 uses implicit TLS; any other port upgrades with STARTTLS. Both use
+    the default context, which checks the server certificate and hostname, and
+    the login is never attempted on a connection that is not encrypted.
+    """
+    context = ssl.create_default_context()
+    if port == SMTP_SSL_PORT:
+        server = smtplib.SMTP_SSL(host, port, timeout=30, context=context)
+    else:
+        server = smtplib.SMTP(host, port, timeout=30)
+    with server:
+        if port != SMTP_SSL_PORT:
+            server.starttls(context=context)
         server.login(user, password)
         server.send_message(msg)
     return msg["Message-ID"]
@@ -131,7 +147,7 @@ def main():
 
     try:
         msg, attached, size = build_message(args.reel_dir, user, deliver_to)
-    except (FileNotFoundError, OSError) as e:
+    except (OSError, ValueError) as e:
         print(f"ERROR: {e}")
         sys.exit(1)
 
