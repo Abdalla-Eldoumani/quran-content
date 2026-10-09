@@ -3,8 +3,12 @@
 
 Maintainer-authored strings with placeholders, shared by the daily posting
 pipeline and planned-reel rendering. These templates carry no commentary about
-meaning; the passage name and reference come from the verse metadata.
+meaning. Every function takes the record written beside the rendered video, so a
+post always names the passage in the file, the reciter heard in it, and the
+translation shown in it.
 """
+
+from video_record import passage_ref
 
 RECITER_NAMES = {
     "ar.alafasy": "Mishary Rashid al-Afasy",
@@ -14,29 +18,42 @@ RECITER_NAMES = {
     "ar.abdurrahmaansudais": "Abdul Rahman As-Sudais",
 }
 
+CLOSING_LINE = "May Allah grant us understanding of His words."
+HASHTAGS = (
+    "#Quran #QuranRecitation #Islam #Muslim #DailyQuran "
+    "#IslamicReminder #QuranVerses #Dawah #SadaqahJariyah"
+)
 
-def _verse_ref(verse):
-    s, a, e = verse["surah"], verse["ayah"], verse["ayah_end"]
-    return f"{s}:{a}" if a == e else f"{s}:{a}-{e}"
+
+def _reciter_line(record):
+    """Credit the reciter heard in the video, which differs from the planned one after a fallback."""
+    reciter = record.get("reciter_used") or record["reciter"]
+    return f"Recited by Sheikh {RECITER_NAMES.get(reciter, reciter)}"
 
 
-def build_caption(verse):
-    ref = _verse_ref(verse)
-    reciter = RECITER_NAMES.get(verse["reciter"], verse["reciter"])
+def _credit_lines(record):
+    lines = [_reciter_line(record)]
+    if record.get("translation"):
+        lines.append(f"Translation: {record['translation']}")
+    return "\n".join(lines)
+
+
+def build_caption(record):
     return (
-        f"{verse['name']} | {ref}\n\n"
-        f"Recited by Sheikh {reciter}\n\n"
-        f"May Allah grant us understanding of His words.\n\n"
-        f"#Quran #QuranRecitation #Islam #Muslim #DailyQuran "
-        f"#IslamicReminder #QuranVerses #Dawah #SadaqahJariyah"
+        f"{record['name']} | {passage_ref(record)}\n\n"
+        f"{_credit_lines(record)}\n\n"
+        f"{CLOSING_LINE}\n\n"
+        f"{HASHTAGS}"
     )
 
 
-def build_youtube_title(verse):
-    return f"{verse['name']} | {_verse_ref(verse)} | Quran Recitation #Shorts"
+def build_youtube_title(record):
+    return f"{record['name']} | {passage_ref(record)} | Quran Recitation #Shorts"
 
 
-def build_youtube_description(verse):
-    ref = _verse_ref(verse)
-    reciter = RECITER_NAMES.get(verse["reciter"], verse["reciter"])
-    return f"{verse['name']} | {ref}\n\nRecited by Sheikh {reciter}\n\nMay Allah grant us understanding of His words."
+def build_youtube_description(record):
+    return (
+        f"{record['name']} | {passage_ref(record)}\n\n"
+        f"{_credit_lines(record)}\n\n"
+        f"{CLOSING_LINE}"
+    )
