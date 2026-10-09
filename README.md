@@ -1,46 +1,78 @@
 # Quran Verse Videos
 
-Generates vertical videos (1080×1920) of Quran verses — Arabic text over scenic backgrounds with recitation audio. Built for Instagram Reels, TikTok, and YouTube Shorts.
+Renders vertical videos (1080x1920) of Quran passages: the Arabic text over scenic footage, timed to a recitation of the same passage. A daily workflow posts one video to Instagram, Facebook, and YouTube. A second mode renders one-off themed reels that add a verbatim English translation.
 
-The text appears in sync with the recitation: about five words at a time, centered on screen. Timing is extracted from the actual audio using Whisper (`faster-whisper`), with Quran.com proportional scaling as a fallback. The daily pipeline renders Arabic only; planned reels (see below) add a verbatim English translation.
+The text appears about five words at a time, in step with the recitation. Word timing is measured from the audio with Whisper (`faster-whisper`). If Whisper cannot run, the render stops with an error; it never falls back to guessed timing.
+
+## What a frame looks like
+
+The Arabic sits on a navy panel (82% opaque) framed by a double gold hairline, with a small eight-pointed star above it, in the manner of a mushaf page. The surah name in Arabic and English, and the reference, sit in a footer inside the panel, under a gold rule. Planned reels add a second panel with the translation and its credit line.
+
+| Element | Value |
+|---|---|
+| Panel | navy `#0A0F1C` at alpha 209, x 54 to 1026 |
+| Frame and rules | gold `#D4A843`, 3 px outer line, 1 px inner line, square corners |
+| Arabic | Amiri 72 px, ivory `#F5F1E8`, centred, wrapped to 884 px |
+| Footer | surah name in Amiri 34 px; English name and reference in Open Sans 26 px; gold diamonds between |
+| Safe band | all text sits between y 220 and y 1560, clear of the Reels and Shorts interface |
+
+The frame is the same for the whole video: only the words and the translation page change. Contrast of the text over the brightest possible footage (white) is 10.1:1 for the ivory and 5.1:1 for the gold, measured from the panel's alpha and colours.
+
+## Arabic text layout
+
+Arabic is drawn from the source text as it is, with Pillow's Raqm layout engine (HarfBuzz for shaping, FriBiDi for ordering), `direction="rtl"` and `language="ar"`. The text is never reshaped or reordered beforehand: pre-shaped text passed through Raqm is shaped a second time and comes out scrambled.
+
+`generate_videos.py` and the daily workflow check for Raqm, FriBiDi, and HarfBuzz at start and stop with an error if any is missing.
+
+| Platform | Requirement |
+|---|---|
+| Linux | `libfribidi0` (`sudo apt-get install libfribidi0`); the Pillow wheel carries the rest |
+| macOS | `brew install fribidi` |
+| Windows | use WSL; native Windows needs a `fribidi.dll` on the DLL search path |
 
 ## Project structure
 
 ```
 quran-content/
 ├── .github/workflows/
-│   └── daily_post.yml             # GitHub Actions: daily generate + post
+│   ├── ci.yml                     # lint, compile, and test on every push and pull request
+│   └── daily_post.yml             # daily generate + post
 ├── docs/
-│   └── automation-setup.md        # Step-by-step automation setup guide
-├── fonts/
-│   ├── Amiri-Regular.ttf          # Arabic font (with tashkeel support)
-│   └── OpenSans-Regular.ttf       # Used for the surah reference line
-├── output/                        # Generated videos land here (gitignored)
-├── verses.json                    # 1,282 passages covering the entire Quran
-├── state.json                     # Tracks next verse index + run history
-├── generate_verses_json.py        # Script to regenerate verses.json
-├── generate_videos.py             # The main video generation script
-├── auto_post.py                   # Automated daily posting pipeline
-├── setup_meta.py                  # One-time Meta token setup
-├── setup_youtube.py               # One-time YouTube OAuth setup
-├── .env.example                   # Template for environment variables
-└── README.md
+│   └── automation-setup.md        # step-by-step automation setup
+├── fonts/                         # Amiri and Open Sans, each with its OFL license text
+├── tests/                         # unit tests; network, Whisper, FFmpeg, and mail are mocked
+├── output/                        # generated videos land here (gitignored)
+├── verses.json                    # 1,282 passages covering the whole Quran
+├── themes.json                    # hand-verified themes for planned reels
+├── state.json                     # rotation cursors and post history
+├── generate_verses_json.py        # regenerates verses.json
+├── generate_videos.py             # fetch, time, and render a video
+├── overlay.py                     # frame layout and Arabic text drawing
+├── captions.py                    # caption, title, and description templates
+├── video_record.py                # the JSON record written beside each video
+├── auto_post.py                   # daily posting pipeline
+├── plan_reel.py                   # planned reels: choose and measure a passage
+├── deliver_reel.py                # email a planned reel for review
+├── theme_lib.py                   # theme index loading and search
+├── setup_meta.py                  # one-time Meta token setup
+├── setup_youtube.py               # one-time YouTube OAuth setup
+└── .env.example                   # template for environment variables
 ```
 
 ## What you need
 
-- **Python 3.12+**
-- **FFmpeg** on your PATH (both `ffmpeg` and `ffprobe`)
-- **Pexels API key** — free at https://www.pexels.com/api/
-- Python packages:
+- **Python 3.12**
+- **FFmpeg** on your PATH (`ffmpeg` and `ffprobe`)
+- **FriBiDi**, as in the table above
+- **A Pexels API key**, free at https://www.pexels.com/api/
+- The Python packages, pinned exactly:
+  ```bash
+  pip install -r requirements.txt
   ```
-  pip install requests python-bidi arabic-reshaper Pillow faster-whisper
-  ```
-  For automated posting, also install:
-  ```
-  pip install python-dotenv google-auth-oauthlib google-api-python-client
-  ```
-- Optional: set `WHISPER_MODEL` env var to override model size (default: `large-v3`, use `small` for CI/testing)
+- To run the tests and the linter: `pip install -r requirements-dev.txt`
+- Optional: set `WHISPER_MODEL` to change the model size (default `large-v3`; the workflow uses `small`)
+
+`av` is held at 18.1.0 on purpose. `faster-whisper` 1.2.1 fails to open audio with `av` 19, which would stop every render at the timing step.
 
 ## How to generate videos
 
@@ -49,48 +81,51 @@ quran-content/
    export PEXELS_API_KEY="your_key_here"
    ```
 
-2. Test with a single verse first:
+2. Render the first entry as a test:
    ```bash
    python generate_videos.py --test
    ```
-   This generates only the first verse in `verses.json`. Check `output/` for the result. If it looks and sounds right, move on.
 
-3. Generate a specific verse by number:
+3. Render one entry by its position in `verses.json`:
    ```bash
    python generate_videos.py --verse 5
    ```
 
-4. Generate without subtitles (background + audio only, no Whisper needed):
+4. Render without text overlays (footage and audio only, no Whisper):
    ```bash
    python generate_videos.py --verse 5 --no-subtitles
    ```
 
-5. Generate all verses (resumes from where you left off):
+5. Render everything in rotation, resuming from `state.json`:
    ```bash
    python generate_videos.py
    ```
-   The script reads `state.json` and picks up from the next ungenerated verse. After each successful video, it advances the counter so you can stop and restart at any time. Videos are saved as `output/verse_001_2_255.mp4`, etc.
+   The script advances the counter after each video, so you can stop and restart at any time.
 
-   With 1,282 entries in `verses.json`, generating everything takes a long time. Stop with Ctrl+C whenever you want — progress is saved after each verse.
+Videos are written to `output/` as `verse_0005_94_5.mp4`: the 4-digit position in `verses.json`, then the surah and first ayah. Beside each video is a `.json` record naming the passage it contains, the reciter actually heard, the translation credit, and the footage credit. Titles, captions, and the posting cursor all come from that record, so a video is always posted under the passage inside it.
+
+Output is encoded as H.264 (4:2:0, 30 fps) with AAC at 128 kbps and the `moov` atom at the front of the file, which is what Instagram Reels asks for.
 
 ## About verses.json
 
-The file contains **1,282 passage entries covering all 6,236 verses** of the Quran:
+The file holds **1,282 entries covering all 6,236 verses** of the Quran:
 
-- **66 famous standalone verses** appear first — Ayat al-Kursi, du'as of the Prophets, beloved passages. Best for starting your content.
-- **1,216 thematic passages** cover the rest, grouped into meaningful ranges of 3–7 ayahs so nothing is cut mid-thought.
+- **66 famous standalone verses** come first: Ayat al-Kursi, supplications of the prophets, and other well-known verses.
+- **1,216 passages** cover the rest, mostly five ayahs long and never more than fifteen. Major surahs have curated breakpoints; surahs of 15 ayahs or fewer are kept whole.
 
-Major surahs have curated thematic breakpoints. Short surahs (≤15 ayahs) are kept whole. At one video per day, this is roughly **3.5 years of content**.
+At one video per day, the rotation lasts about 3.5 years. A passage's running time follows its recitation, so a few of the longer ones run past three minutes, the length limit for YouTube Shorts.
 
-Five reciters are distributed evenly across entries. All reciters get exact word-level timing via Whisper transcription of the actual audio. Quran.com timestamps (available for four reciters) serve as a fallback if Whisper fails.
+Five reciters are spread evenly across the entries:
 
-| Reciter | AlQuran Cloud ID | Quran.com ID |
-|---|---|---|
-| Mishary Rashid al-Afasy | `ar.alafasy` | 7 |
-| Mahmoud Khaleel al-Husary | `ar.husary` | 6 |
-| Muhammad Siddiq al-Minshawi | `ar.minshawi` | 9 |
-| Muhammad Ayyub | `ar.muhammadayyoub` | N/A |
-| Abdul Rahman As-Sudais | `ar.abdurrahmaansudais` | 3 |
+| Reciter | AlQuran Cloud ID |
+|---|---|
+| Mishary Rashid al-Afasy | `ar.alafasy` |
+| Mahmoud Khaleel al-Husary | `ar.husary` |
+| Muhammad Siddiq al-Minshawi | `ar.minshawi` |
+| Muhammad Ayyub | `ar.muhammadayyoub` |
+| Abdul Rahman As-Sudais | `ar.abdurrahmaansudais` |
+
+If a reciter's audio is unavailable, the render retries with al-Afasy and the caption credits al-Afasy.
 
 Each entry looks like this:
 
@@ -108,125 +143,143 @@ Each entry looks like this:
 | Field | What it does |
 |---|---|
 | `surah`, `ayah` | Starting verse reference |
-| `ayah_end` | Last ayah in range (same as `ayah` for a single verse) |
-| `name` | Label for logs — not shown in the video |
-| `reciter` | Reciter ID from AlQuran Cloud API |
-| `scenery_query` | Pexels search query for the background video |
+| `ayah_end` | Last ayah in the range (equal to `ayah` for a single verse) |
+| `name` | Passage label used in the caption and the YouTube title; not drawn in the video |
+| `reciter` | Reciter ID from the AlQuran Cloud API |
+| `scenery_query` | Pexels search query for the background footage |
 
 ## Customizing verses.json
 
-Edit `generate_verses_json.py` and re-run it:
+Edit `generate_verses_json.py` and run it:
 
 ```bash
 python generate_verses_json.py
 ```
 
 Inside the script you can:
-- Add or remove reciters in the `RECITERS` list
-- Change scenery queries in the `SCENERY_QUERIES` list
-- Add curated thematic breakpoints for any surah in `CURATED_PASSAGES`
+- Add or remove reciters in `RECITERS`
+- Change scenery queries in `SCENERY_QUERIES`
+- Add curated breakpoints for a surah in `CURATED_PASSAGES`
 - Add famous standalone verses in `FAMOUS_VERSES`
-- Adjust the auto-chunk size (default: 5 verses per passage)
+- Change the auto-chunk size (default 5 verses)
 
-For scenery queries, stick to nature terms and add "aerial", "drone", "timelapse", or "close up" to reduce the chance of videos containing people.
+The shuffle is seeded, so a rerun with no edits reproduces the same file. Changing the entries reorders the rotation, which moves the positions saved in `state.json`; check the cursors after a regeneration.
+
+For scenery queries, stick to nature terms and add "aerial", "drone", "timelapse", or "close up" to make footage with people less likely. Pexels footage is not reviewed before it is posted.
 
 ## Where the data comes from
 
-- Verse text: [AlQuran Cloud API](https://alquran.cloud/api) — `quran-uthmani` edition with full tashkeel
-- Recitation audio: [AlQuran Cloud API](https://alquran.cloud/api) — per-ayah MP3s, concatenated for multi-ayah passages
-- Word-level timing: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — extracts exact timestamps from the actual audio file
-- Fallback timing: [Quran.com API v4](https://api-docs.quran.com/) — word-level timestamps scaled proportionally (used if Whisper fails)
-- Background clips: [Pexels Videos API](https://www.pexels.com/api/)
+- Verse text: [AlQuran Cloud API](https://alquran.cloud/api), `quran-uthmani` edition with full tashkeel
+- Recitation audio: [AlQuran Cloud API](https://alquran.cloud/api), one MP3 per ayah, joined for multi-ayah passages
+- Translation (planned reels): the `en.sahih` edition from the AlQuran Cloud API, credited on screen and in captions with the edition name the API reports (Saheeh International)
+- Word timing: [faster-whisper](https://github.com/SYSTRAN/faster-whisper), measured from the audio file itself
+- Background footage: [Pexels Videos API](https://www.pexels.com/api/); the footage id, page, and photographer are kept in each video's record
 
-No Quranic content is hardcoded or AI-generated. All text and audio is fetched from authenticated sources at runtime.
+No Quranic text is stored in this code. Text, translation, and audio are fetched from the sources above at run time, and the Arabic is drawn exactly as returned.
+
+One adjustment is made to the returned text. The text source prepends the basmala to the first ayah of 112 surahs, but the per-ayah recitation of those ayahs does not include it. The renderer reads the basmala from the same source's own first ayah of Al-Fatihah and drops it from the start of ayah 1 when it matches, so the screen shows what is recited. Al-Fatihah and At-Tawbah are not touched.
+
+## Tests and CI
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+python -m unittest discover -s tests -t .
+```
+
+The tests cover frame layout and the safe band, text wrapping and pause marks, the basmala rule, the video record, captions, posting identity, read-only dry runs, and the mail settings. Every network, Whisper, FFmpeg, and SMTP boundary is mocked, so the suite uploads and sends nothing.
+
+`.github/workflows/ci.yml` runs the linter, a compile check, and the tests on every push to `master` and on pull requests.
 
 ## Automated daily posting
 
-A GitHub Actions workflow generates one video per day and posts it to Instagram, Facebook, and YouTube automatically.
+The `Daily Quran Post` workflow renders one video per day and posts it to:
 
-**Supported platforms:**
-- **Instagram** — posted as a Reel via Meta Graph API
-- **Facebook** — posted as a native video to your Page
-- **YouTube** — uploaded as a Short via YouTube Data API v3
+- **Instagram**, as a Reel through the Meta Graph API
+- **Facebook**, as a native video on your Page
+- **YouTube**, as a Short through the YouTube Data API v3
 
-For detailed step-by-step instructions, see [docs/automation-setup.md](docs/automation-setup.md).
+See [docs/automation-setup.md](docs/automation-setup.md) for the full setup.
 
 ### Quick start
 
-1. Set up Meta credentials:
+1. Meta credentials:
    ```bash
    # Fill in META_SHORT_TOKEN, META_APP_ID, META_APP_SECRET in .env
    python3 setup_meta.py
    ```
 
-2. Set up YouTube credentials:
+2. YouTube credentials:
    ```bash
    # Fill in YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET in .env
    python3 setup_youtube.py
    ```
 
-3. Copy all tokens to GitHub repository secrets (Settings > Secrets and variables > Actions):
+3. Add the tokens as GitHub repository secrets (Settings > Secrets and variables > Actions):
    - `PEXELS_API_KEY`, `META_ACCESS_TOKEN`, `IG_USER_ID`, `FB_PAGE_ID`
    - `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`
 
-4. The workflow runs daily at 2 PM UTC. To trigger manually: Actions > Daily Quran Post > Run workflow.
+4. The workflow runs daily at 14:00 UTC (8 AM in Calgary during daylight time). To run it by hand: Actions > Daily Quran Post > Run workflow.
 
-5. Test locally:
+5. Try it locally:
    ```bash
-   python3 auto_post.py --dry-run          # Simulate everything
-   python3 auto_post.py --generate-only    # Generate one video, don't post
-   python3 auto_post.py --post-only        # Post the latest generated video
-   python3 auto_post.py --post-all         # Post all unposted videos in output/
-   python3 auto_post.py --platform meta    # Post to Meta only
-   python3 auto_post.py --platform youtube # Post to YouTube only
+   python3 auto_post.py --dry-run          # read-only: shows what would be rendered and posted
+   python3 auto_post.py --generate-only    # render one video, post nothing
+   python3 auto_post.py --post-only        # post the latest rendered video
+   python3 auto_post.py --post-all         # post every unposted video in output/
+   python3 auto_post.py --platform meta    # Meta only
+   python3 auto_post.py --platform youtube # YouTube only
    ```
+   `--dry-run` renders nothing, calls no platform API, and writes neither `state.json` nor a log file.
 
-**YouTube note:** API projects created after July 2020 upload videos as private until you pass a compliance audit in Google Cloud Console (APIs & Services > YouTube Data API v3 > Compliance). Videos will upload but stay private until the audit passes.
+The workflow takes one run at a time (a concurrency group), pushes its `state.json` update with a rebase first, and uses actions pinned to commit SHAs. A failed platform does not block the state update, so a post that went out is never repeated.
 
-`state.json` tracks two cursors: `next_index` (which verse to generate next) and `next_post_index` (which verse to post next). This lets you batch-generate videos with `generate_videos.py`, then drip-post them with `--post-all`. The workflow commits state back to the repo after each run.
+**YouTube note:** videos from an API project created after 28 July 2020 that has not passed Google's audit upload as private. Request the audit with the [YouTube API Services Audit and Quota Extension Form](https://support.google.com/youtube/contact/yt_api_form). While the OAuth consent screen is in Testing status, refresh tokens last seven days, so publish the consent screen to production for a token that keeps working.
+
+`state.json` holds two cursors: `next_index` (which entry to render next) and `next_post_index` (which entry to post next). This lets you render in a batch with `generate_videos.py` and drip-post with `--post-all`.
 
 ## Planned reels
 
-Beside the daily sequential pipeline there is a second mode for building a one-off themed reel. You name a theme or a current moment, pick a verified passage, and render a short video with the Arabic and a verbatim English translation. The finished file is emailed for review first, and posting stays a separate, explicit step. This mode never reads or advances the daily `state.json` cursors.
+Beside the daily rotation there is a mode for a one-off themed reel. You name a theme or a current moment, pick a verified passage, and render a short video with the Arabic and a verbatim English translation. The file is emailed to you for review first, and posting is a separate, explicit step. This mode never reads or advances the `state.json` cursors.
 
-Themes and their passages live in `themes.json`, a hand-maintained index. A passage renders only when its `verified` flag is true, which you set yourself after confirming the range reads as a complete thought on its own. Until then the planner lists it with an `UNVERIFIED` marker and the renderer refuses it. Nothing here chooses or interprets a passage for you: matching is plain keyword search and the selection is yours.
+Themes and their passages live in `themes.json`, a hand-maintained index. A passage renders only when its `verified` flag is true, which you set yourself after confirming the range reads as a complete thought on its own. Until then the planner lists it as `UNVERIFIED` and the renderer refuses it. Matching is plain keyword search; the choice of passage is yours.
 
-Every planned reel finishes under 60 seconds. The planner measures the real recitation length for the chosen reciter before you commit, so a passage that would run long is shown as `OVER BUDGET` and cannot be picked. The translation is the Saheeh International (`en.sahih`) text, fetched at runtime and shown in a lower third that switches as each ayah is recited.
+Every planned reel finishes under 60 seconds. The planner measures the real recitation length for the chosen reciter before you commit, so a passage that would run long shows as `OVER BUDGET` and cannot be picked. The translation appears in a panel under the Arabic that switches as each ayah is recited, with the translation's credit beneath it.
 
-1. Plan. Match a theme or a free-text topic and see the measured duration for each candidate:
+1. Plan. Match a theme or a topic and see the measured duration of each candidate:
    ```bash
    python3 plan_reel.py --topic "flood relief" --reciter ar.minshawi
    python3 plan_reel.py --theme hardship-and-relief --pick 1
    ```
-   `--pick N` writes `output/reels/<slug>/reel_plan.json`. Translation is on by default; pass `--no-translation` to omit it. Scenery defaults rotate through the project's nature queries; if you pass `--scenery`, keep it to nature terms (add aerial, drone, timelapse, or close up) so clips stay free of people and text.
+   `--pick N` writes `output/reels/<slug>/reel_plan.json`. Translation is on by default; pass `--no-translation` to omit it. If you pass `--scenery`, keep it to nature terms so the footage stays free of people and text.
 
-2. Render the picked plan into its own directory:
+2. Render the plan into its own directory:
    ```bash
    python3 generate_videos.py --plan output/reels/<slug>/reel_plan.json
    ```
-   This produces the mp4 and a caption sidecar beside it. It re-checks the duration budget before encoding and never touches `state.json`.
+   This writes the mp4, its record, and the caption files beside it. It checks the duration budget again before encoding and never touches `state.json`.
 
-3. Deliver the reel and caption to yourself for review over email:
+3. Email the reel and caption to yourself for review:
    ```bash
    python3 deliver_reel.py output/reels/<slug>
    ```
-   Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `DELIVER_TO` in the environment. A file at or over 22MB arrives as the caption plus a local path instead of an attachment.
+   Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `DELIVER_TO` in the environment. Port 465 uses implicit TLS and any other port is upgraded with STARTTLS; the server certificate is always verified. A file at or over 22 MB arrives as the caption plus a local path.
 
-4. Post one specific file when you are ready, with a dry run first:
+4. Post one file when you are ready, with a dry run first:
    ```bash
-   python3 auto_post.py --video output/reels/<slug>/<file>.mp4 --caption-file output/reels/<slug>/caption.txt --dry-run
-   python3 auto_post.py --video output/reels/<slug>/<file>.mp4 --caption-file output/reels/<slug>/caption.txt
+   python3 auto_post.py --video output/reels/<slug>/<file>.mp4 --dry-run
+   python3 auto_post.py --video output/reels/<slug>/<file>.mp4
    ```
-   Direct posting records nothing in `state.json`. Instagram uploads through the Meta resumable endpoint; the caption, title, and description default to the sidecars beside the video.
+   Direct posting records nothing in `state.json`. The caption, title, and description come from the files beside the video.
 
 ## Manual posting
 
-You can also upload videos manually:
+You can also upload the videos yourself:
 
-- **Instagram + Facebook**: Meta Business Suite (business.facebook.com) — schedule Reels up to 75 days ahead, free
-- **TikTok**: TikTok Studio (tiktok.com/tiktokstudio) — schedule up to 10 days ahead, free
-- **YouTube Shorts**: YouTube Studio — schedule uploads, free
+- **Instagram and Facebook**: Meta Business Suite (business.facebook.com) can schedule Reels ahead of time
+- **TikTok**: TikTok Studio (tiktok.com/tiktokstudio)
+- **YouTube Shorts**: YouTube Studio
 
 ## License
 
-MIT
+MIT for the code. The fonts in `fonts/` are under the SIL Open Font License 1.1; each license text sits beside its font.
