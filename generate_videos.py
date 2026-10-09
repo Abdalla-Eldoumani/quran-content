@@ -516,9 +516,10 @@ def build_overlays(chunks, chunk_timings, audio_duration, footer, tmpdir, transl
     """
     lines = [overlay.wrap_arabic(chunk) for chunk in chunks]
     max_lines = max(len(chunk_lines) for chunk_lines in lines)
+    ink = overlay.measure_ink([line for chunk_lines in lines for line in chunk_lines])
 
     if translation is None:
-        frame = overlay.make_frame(max_lines)
+        frame = overlay.make_frame(max_lines, ink=ink)
         paths = []
         for i, chunk_lines in enumerate(lines):
             dest = os.path.join(tmpdir, f"ov_{i:03d}.png")
@@ -535,7 +536,7 @@ def build_overlays(chunks, chunk_timings, audio_duration, footer, tmpdir, transl
         ayah_spans[ayah_start + offset] = (cursor, cursor + dur)
         cursor += dur
 
-    budget = overlay.translation_text_budget(max_lines)
+    budget = overlay.translation_text_budget(max_lines, ink)
     ayah_pages = {}
     for num, (span_start, span_end) in ayah_spans.items():
         size, pages = overlay.fit_translation_pages(texts[num], budget)
@@ -546,7 +547,7 @@ def build_overlays(chunks, chunk_timings, audio_duration, footer, tmpdir, transl
         ]
     tallest = max(overlay.translation_panel_height(len(page), size)
                   for pages in ayah_pages.values() for page, size, _s, _e in pages)
-    frame = overlay.make_frame(max_lines, tallest)
+    frame = overlay.make_frame(max_lines, tallest, ink)
 
     paths, timings = [], []
     for ci, (win_start, win_end) in enumerate(windows):

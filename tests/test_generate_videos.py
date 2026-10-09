@@ -253,6 +253,14 @@ class BuildOverlaysTests(unittest.TestCase):
             self.assertEqual(out, timings)
             self.assertTrue(all(os.path.getsize(p) > 0 for p in paths))
 
+    def test_the_panel_is_sized_for_the_tallest_line_of_the_whole_video(self):
+        tall = f"{HELLO} \u06d6 {WORLD}"
+        timings = [(0.2, 2.0), (2.2, 4.0)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(gv.overlay, "make_frame", wraps=gv.overlay.make_frame) as make_frame:
+            gv.build_overlays([PHRASE, tall], timings, 4.0, self.FOOTER, tmp)
+        self.assertEqual(make_frame.call_args.kwargs["ink"], gv.overlay.measure_ink([tall]))
+
     def test_translation_switches_exactly_on_the_ayah_boundary(self):
         timings = [(0.1, 2.0), (2.2, 4.5)]
         translation = ([2.0, 3.0], 10, {10: "One short line.", 11: "Another short line."}, "Sample Edition")
