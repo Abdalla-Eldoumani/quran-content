@@ -103,6 +103,35 @@ class DryRunTests(PostingCase):
         self.assertEqual(self.raw_state(), before)
 
 
+class YouTubeUploadTests(PostingCase):
+    def _upload(self, status):
+        response = {"id": "abc123"}
+        if status:
+            response["status"] = {"privacyStatus": status}
+        service = mock.Mock()
+        service.videos.return_value.insert.return_value.execute.return_value = response
+        with mock.patch("googleapiclient.discovery.build", return_value=service), \
+                mock.patch("googleapiclient.http.MediaFileUpload"), \
+                mock.patch("google.oauth2.credentials.Credentials"), \
+                self.assertLogs("auto_post", "INFO") as logs:
+            ok = auto_post.post_to_youtube("clip.mp4", "Title", "Description")
+        return ok, [line for line in logs.output if line.startswith("WARNING")]
+
+    def test_a_private_upload_is_reported_loudly_and_still_counts_as_posted(self):
+        ok, warnings = self._upload("private")
+        self.assertTrue(ok)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("private", warnings[0])
+
+    def test_a_public_upload_raises_no_warning(self):
+        ok, warnings = self._upload("public")
+        self.assertTrue(ok)
+        self.assertEqual(warnings, [])
+
+    def test_a_response_without_a_status_raises_no_warning(self):
+        self.assertEqual(self._upload(None)[1], [])
+
+
 class IdentityTests(PostingCase):
     def test_each_video_is_posted_under_its_own_record(self):
         self.add_video("verse_0005_2_1.mp4", _record(4, "Sample One", 2, 1))
