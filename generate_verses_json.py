@@ -604,11 +604,11 @@ def auto_chunk_surah(surah_num, chunk_size=5):
     """
     name = get_surah_name(surah_num)
     total = get_surah_ayah_count(surah_num)
-    
+
     # Short surahs (<=15 verses): treat as single entry
     if total <= 15:
         return [(1, total, name)]
-    
+
     passages = []
     ayah = 1
     part = 1
@@ -620,7 +620,7 @@ def auto_chunk_surah(surah_num, chunk_size=5):
         passages.append((ayah, end, f"{name} {ayah}-{end}"))
         ayah = end + 1
         part += 1
-    
+
     return passages
 
 
@@ -629,13 +629,13 @@ def generate_all_passages():
     all_entries = []
     reciter_idx = 0
     scenery_idx = 0
-    
+
     for surah_num in range(1, 115):
         if surah_num in CURATED_PASSAGES:
             passages = CURATED_PASSAGES[surah_num]
         else:
             passages = auto_chunk_surah(surah_num)
-        
+
         for (start, end, passage_name) in passages:
             entry = {
                 "surah": surah_num,
@@ -648,7 +648,7 @@ def generate_all_passages():
             all_entries.append(entry)
             reciter_idx += 1
             scenery_idx += 1
-    
+
     return all_entries
 
 
@@ -662,11 +662,11 @@ def add_famous_verses(entries):
     for e in entries:
         for a in range(e["ayah"], e["ayah_end"] + 1):
             existing.add((e["surah"], a))
-    
+
     famous_entries = []
     reciter_idx = 2  # offset so famous verses get different reciters
     scenery_idx = 7  # offset for variety
-    
+
     for (surah, start, end, name) in FAMOUS_VERSES:
         entry = {
             "surah": surah,
@@ -679,45 +679,45 @@ def add_famous_verses(entries):
         famous_entries.append(entry)
         reciter_idx += 1
         scenery_idx += 3  # larger step for more variety
-    
+
     return famous_entries + entries
 
 
 def main():
     # Generate all passages covering the entire Quran
     all_passages = generate_all_passages()
-    
+
     # Add famous verses as dedicated entries at the top
     full_list = add_famous_verses(all_passages)
-    
+
     # Shuffle the non-famous entries for variety in daily posting
     famous_count = len(FAMOUS_VERSES)
     famous = full_list[:famous_count]
     rest = full_list[famous_count:]
     random.seed(42)  # reproducible shuffle
     random.shuffle(rest)
-    
+
     # Famous verses first, then shuffled full coverage
     final = famous + rest
-    
+
     # Stats
     total_verses_covered = set()
     for e in all_passages:
         for a in range(e["ayah"], e["ayah_end"] + 1):
             total_verses_covered.add((e["surah"], a))
-    
+
     print(f"Total entries: {len(final)}")
     print(f"  Famous standalone verses: {famous_count}")
     print(f"  Full Quran passages: {len(all_passages)}")
     print(f"  Unique verses covered: {len(total_verses_covered)} / 6236")
     print(f"  Reciters used: {len(RECITERS)}")
     print(f"  Scenery queries: {len(SCENERY_QUERIES)}")
-    
+
     # Write output
     output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verses.json")
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(final, f, indent=2, ensure_ascii=False)
-    
+
     print(f"\nWritten to {output_path}")
 
 
