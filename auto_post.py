@@ -37,7 +37,6 @@ from captions import build_caption, build_youtube_description, build_youtube_tit
 from generate_videos import OUTPUT_DIR, load_state, load_verses, process_verse, save_state
 from video_record import passage_ref, read_record
 
-LOG_FILE = os.path.join(OUTPUT_DIR, "auto_post.log")
 GRAPH_API_VERSION = "v25.0"
 GRAPH_API = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
 SECRET_ENV_NAMES = ("META_ACCESS_TOKEN", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
@@ -70,7 +69,7 @@ def setup_logging(to_file=True):
     handlers = [logging.StreamHandler(sys.stdout)]
     if to_file:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
-        handlers.append(logging.FileHandler(LOG_FILE, mode="a", encoding="utf-8"))
+        handlers.append(logging.FileHandler(os.path.join(OUTPUT_DIR, "auto_post.log"), mode="a", encoding="utf-8"))
     for handler in handlers:
         handler.setFormatter(fmt)
         handler.addFilter(RedactFilter())
