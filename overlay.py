@@ -289,8 +289,12 @@ def _draw_translation_panel(draw, box, lines, size, credit):
     font = _latin_font(size)
     ascent, descent = font.getmetrics()
     pitch = _latin_pitch(size)
+    # The panel is as tall as the video's tallest page, so a shorter page is
+    # centred in the space above the credit instead of hugging the top edge.
+    region = (y1 - _TRANS_PAD_BOTTOM - _CREDIT_BLOCK) - (y0 + _TRANS_PAD_TOP)
+    top = y0 + _TRANS_PAD_TOP + (region - len(lines) * pitch) // 2
     for i, line in enumerate(lines):
-        baseline = y0 + _TRANS_PAD_TOP + i * pitch + (pitch - ascent - descent) // 2 + ascent
+        baseline = top + i * pitch + (pitch - ascent - descent) // 2 + ascent
         _text(draw, cx, baseline, line, font)
 
     rule_y = y1 - _TRANS_PAD_BOTTOM - 30 - 12
