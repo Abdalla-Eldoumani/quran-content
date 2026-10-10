@@ -171,7 +171,7 @@ For scenery queries, stick to nature terms and add "aerial", "drone", "timelapse
 
 - Verse text and surah names: [Quran.com API v4](https://api.quran.com/api/v4) from Quran Foundation, the `text_uthmani` field with full tashkeel
 - Recitation audio: [AlQuran Cloud API](https://alquran.cloud/api), one MP3 per ayah, joined for multi-ayah passages
-- Translation (planned reels): Saheeh International (resource 20) from the Quran.com API, with the inline footnote markers removed, credited on screen and in captions with the name the API reports
+- Translation (planned reels): Saheeh International (resource 20) from the Quran.com API, with the inline footnote markers removed, credited on screen and in captions with the name the API reports. Open Sans has no glyph for the ayn sign or the salla Allahu alayhi wa sallam ligature that about 100 ayahs of this text use, so a planned reel refuses a translation containing them instead of drawing blanks; none of the 33 listed passages does
 - Word timing: [faster-whisper](https://github.com/SYSTRAN/faster-whisper), measured from the audio file itself
 - Background footage: [Pexels Videos API](https://www.pexels.com/api/); the footage id, page, and photographer are kept in each video's record
 
