@@ -171,6 +171,32 @@ def _latin_pitch(size):
     return round(size * 1.4)
 
 
+@lru_cache(maxsize=None)
+def _draws_nothing(font_path, char):
+    img = Image.new("L", (160, 160), 0)
+    ImageDraw.Draw(img).text((20, 20), char, font=_font(font_path, 44), fill=255)
+    return img.getbbox() is None
+
+
+def require_drawable(text, font_path=LATIN_FONT_PATH):
+    """Raise if the font would draw part of the text as nothing.
+
+    Open Sans has no glyph for a few characters the Saheeh International text
+    uses (the ayn sign and the salla Allahu alayhi wa sallam ligature), and
+    Pillow draws them as blank space, so a word would silently lose a letter.
+    Letters with a dot below are fine: HarfBuzz composes them from a base letter
+    and a combining mark, which the font does have.
+    """
+    missing = sorted({c for c in text
+                      if unicodedata.category(c)[0] not in "CZ" and _draws_nothing(font_path, c)})
+    if missing:
+        listed = ", ".join(f"U+{ord(c):04X}" for c in missing)
+        raise RuntimeError(
+            f"{os.path.basename(font_path)} cannot draw {listed}; the translation would lose "
+            "those characters. Pick another passage, or add a font that covers them."
+        )
+
+
 def wrap_latin(text, font, max_width=TEXT_WIDTH):
     lines, current = [], []
     for word in text.split():
@@ -199,6 +225,7 @@ def fit_translation_pages(text, budget):
     from 44px down to the 28px floor whose wrapped text fits one page wins. If
     even the floor overflows, whole lines are split across pages.
     """
+    require_drawable(text)
     size = TRANSLATION_SIZE
     while size >= TRANSLATION_FLOOR:
         lines = wrap_latin(text, _latin_font(size))
