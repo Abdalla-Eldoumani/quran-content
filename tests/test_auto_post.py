@@ -173,6 +173,58 @@ class IdentityTests(PostingCase):
         self.assertEqual(self.read_state()["next_index"], 4)
 
 
+class ShortsLimitTests(PostingCase):
+    """The rotation moves past passages whose video cannot be posted as a Short."""
+
+    def _render(self, too_long):
+        def fake(verse, number, total):
+            if number in too_long:
+                raise gv.PassageTooLong("audio too long")
+            return self.add_video(f"verse_{number:04d}_{verse['surah']}_{verse['ayah']}.mp4",
+                                  _record(number - 1, verse["name"], verse["surah"], verse["ayah"]))
+        return mock.patch.object(auto_post, "process_verse", side_effect=fake)
+
+    def test_a_too_long_passage_is_skipped_and_the_next_one_that_fits_is_posted(self):
+        sent = self.stub_platforms()
+        with self._render({5, 6}) as render, self.assertLogs("auto_post", "WARNING") as logs:
+            self.assertEqual(auto_post.main([]), 0)
+        self.assertEqual([c.args[1] for c in render.call_args_list], [5, 6, 7])
+        self.assertEqual(len(logs.output), 2)
+        name = gv.load_verses()[6]["name"]
+        self.assertTrue(any(caption.startswith(name) for _, _, caption in sent))
+        state = self.read_state()
+        self.assertEqual([h["index"] for h in state["history"]], [6])
+        self.assertEqual((state["next_index"], state["next_post_index"]), (7, 7))
+
+    def test_generate_only_moves_the_cursor_past_the_skipped_passages(self):
+        with self._render({5}), self.assertLogs("auto_post", "WARNING"):
+            self.assertEqual(auto_post.main(["--generate-only"]), 0)
+        self.assertEqual(self.read_state()["next_index"], 6)
+
+    def test_the_cursor_wraps_to_the_start_of_the_rotation(self):
+        total = len(gv.load_verses())
+        self.write_state({"next_index": total - 1, "next_post_index": total - 1, "history": []})
+        with self._render({total}), self.assertLogs("auto_post", "WARNING"):
+            self.assertEqual(auto_post.main(["--generate-only"]), 0)
+        self.assertEqual(self.read_state()["next_index"], 1)
+
+    def test_no_passage_fitting_posts_nothing_and_leaves_the_state_alone(self):
+        sent = self.stub_platforms()
+        before = self.raw_state()
+        with mock.patch.object(auto_post, "process_verse", side_effect=gv.PassageTooLong("too long")), \
+                self.assertLogs("auto_post", "ERROR"):
+            self.assertEqual(auto_post.main([]), 2)
+        self.assertEqual(sent, [])
+        self.assertEqual(self.raw_state(), before)
+
+    def test_a_dry_run_still_writes_nothing(self):
+        before = self.raw_state()
+        with mock.patch.object(auto_post, "process_verse") as render:
+            self.assertEqual(auto_post.main(["--dry-run"]), 0)
+        render.assert_not_called()
+        self.assertEqual(self.raw_state(), before)
+
+
 class CredentialHandlingTests(PostingCase):
     def test_instagram_sends_the_token_in_a_header_only(self):
         video = self.add_video("verse_0005_2_1.mp4")
