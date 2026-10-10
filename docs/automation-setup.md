@@ -23,7 +23,9 @@ Every day at the scheduled time:
     -> Rebases, commits, and pushes state.json back to the repo
 ```
 
-Title, caption, and description for every post are built from the record beside the video, never from the cursor in `state.json`. A video is always posted under the passage it contains.
+Title, caption, and description for every post are built from the record beside the video, never from the cursor in `state.json`. A video is always posted under the passage it contains. Captions and descriptions credit the reciter, the translation when one is shown, the Pexels photographer with a link to the footage, and Quran Foundation.
+
+A video longer than three minutes cannot be a YouTube Short, so a passage whose recitation plus 4.5 seconds of lead-in and outro would pass 180 seconds is skipped. The run renders the next passage that fits, posts that one, and moves the cursors past the skipped passage. The log line `Skipping <passage>` names each one.
 
 The workflow allows 30 minutes per run and one run at a time. GitHub Free includes 2,000 Actions minutes a month for private repositories; check GitHub's billing page for the current allowance.
 
@@ -274,7 +276,8 @@ The server certificate and hostname are always verified, and the login is only a
 |---|---|---|---|
 | GitHub Actions | 2,000 min/month (private repos) | one run, 30 min cap | $0 |
 | Pexels API | 200 requests/hour | a few requests | $0 |
-| AlQuran Cloud API | no key required | a few requests per ayah | $0 |
+| Quran.com API | no key required | two requests per passage, one per ayah for a translation | $0 |
+| AlQuran Cloud API (audio) | no key required | a few requests per ayah | $0 |
 | Meta Graph API | no charge | 1 post to each of 2 surfaces | $0 |
 | YouTube Data API | 100 `videos.insert` calls/day | 1 upload | $0 |
 
