@@ -13,6 +13,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -42,7 +43,10 @@ LOG_FILE = os.path.join(OUTPUT_DIR, "generation.log")
 ALQURAN_API_BASE = "https://api.alquran.cloud/v1"
 QURAN_API_BASE = "https://api.quran.com/api/v4"
 PEXELS_API_BASE = "https://api.pexels.com"
-TRANSLATION_EDITION = "en.sahih"
+# Saheeh International on api.quran.com. The platform terms treat social-media
+# video as end-user use when Quran Foundation is credited.
+TRANSLATION_ID = 20
+FOOTNOTE_TAG = re.compile(r"<sup foot_note=\d+>\d+</sup>")
 
 # Lead-in the planner budgets for. The rendered delay is shorter: it is derived
 # from where the first word is spoken (see process_verse).
@@ -148,25 +152,26 @@ def fetch_ayah_texts(surah, ayah_start, ayah_end):
 
 
 def fetch_translations(surah, ayah_start, ayah_end):
-    """Fetch the en.sahih translation for each ayah in the range, verbatim.
+    """Fetch the Saheeh International translation for each ayah in the range.
 
     Returns (translations, credit) where translations maps ayah number to its
-    text and credit is the edition name the API reports for it. Strips only
-    surrounding whitespace; raises on any non-200 response or empty text so a
+    text and credit is the translation name the API reports. The only change is
+    removing the inline footnote markers the source embeds and trimming outer
+    whitespace; raises on any HTTP error, empty text or leftover markup so a
     planned reel never ships with a missing or partial translation.
     """
     translations = {}
     credit = None
     for ayah in range(ayah_start, ayah_end + 1):
-        url = f"{ALQURAN_API_BASE}/ayah/{surah}:{ayah}/{TRANSLATION_EDITION}"
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()["data"]
-        text = data["text"].strip()
+        data = _quran_get(f"quran/translations/{TRANSLATION_ID}", verse_key=f"{surah}:{ayah}")
+        entries = data["translations"]
+        text = FOOTNOTE_TAG.sub("", entries[0]["text"]).strip() if entries else ""
         if not text:
-            raise RuntimeError(f"empty {TRANSLATION_EDITION} translation for {surah}:{ayah}")
+            raise RuntimeError(f"empty translation for {surah}:{ayah}")
+        if "<" in text:
+            raise RuntimeError(f"unexpected markup in translation for {surah}:{ayah}")
         translations[ayah] = text
-        credit = data["edition"]["englishName"]
+        credit = data["meta"]["translation_name"]
         if ayah < ayah_end:
             time.sleep(API_SLEEP_S)
     return translations, credit
@@ -665,7 +670,7 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
         # 4c. Fetch translations up front (planned reels) so a missing one aborts early.
         translations, translation_credit = None, None
         if subtitles and translation:
-            log(f"  Fetching {TRANSLATION_EDITION} translations...")
+            log("  Fetching translations...")
             translations, translation_credit = fetch_translations(surah, ayah, ayah_end)
 
         # 5. Whisper timing (fatal on failure, before any footage is downloaded)
