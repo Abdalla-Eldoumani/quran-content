@@ -365,6 +365,25 @@ class ProcessVerseTests(unittest.TestCase):
                 self._run(tmp, None, whisper=whisper, max_total_s=5)
         whisper.assert_not_called()
 
+    def test_a_daily_passage_over_the_shorts_limit_is_refused_before_whisper_runs(self):
+        whisper = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(gv.PassageTooLong):
+                self._run(tmp, 1, whisper=whisper, durations=[176.0])
+            self.assertEqual(os.listdir(tmp), [])
+        whisper.assert_not_called()
+
+    def test_a_daily_passage_that_exactly_fits_the_shorts_limit_is_rendered(self):
+        limit = gv.SHORTS_MAX_S - gv.AUDIO_DELAY_S - gv.EXTRA_DURATION_S
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, _ = self._run(tmp, 1, durations=[limit])
+            self.assertTrue(os.path.isfile(path))
+
+    def test_a_planned_reels_own_budget_replaces_the_shorts_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, _ = self._run(tmp, None, durations=[200.0], max_total_s=300)
+            self.assertTrue(os.path.isfile(path))
+
 
 class RenderPlanTests(unittest.TestCase):
     def test_a_plan_whose_passage_is_not_verified_is_refused(self):
