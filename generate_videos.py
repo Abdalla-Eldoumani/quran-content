@@ -54,6 +54,7 @@ AUDIO_DELAY_S = 1.5
 MIN_AUDIO_DELAY_S = 0.3  # minimum visual buffer before first word
 WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL", "large-v3")
 EXTRA_DURATION_S = 3.0
+SHORTS_MAX_S = 180  # YouTube Shorts accepts videos up to three minutes
 API_SLEEP_S = 2
 WORDS_PER_CHUNK = 5
 CHUNK_ANTICIPATION_S = 0.150  # show text 150ms before reciter speaks
@@ -604,6 +605,10 @@ def compose_video(bg_path, overlay_paths, timings, audio_path, output_path, vide
 
 # ── Per-verse pipeline ───────────────────────────────────────────────────────
 
+class PassageTooLong(RuntimeError):
+    """The video would run past its length limit, so the caller can pick another passage."""
+
+
 def process_verse(verse, number, total, subtitles=True, output_dir=None, max_total_s=None,
                   translation=False):
     """Process a single verse: fetch data, render chunk overlays, compose video.
@@ -611,10 +616,10 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
     number is the verse's 1-based position in verses.json (it names the file and
     is stored in the record), or None for a planned reel. output_dir overrides
     where the mp4 is written; it defaults to OUTPUT_DIR so the daily pipeline is
-    unchanged. Plan mode passes the reel's own directory. max_total_s, when set,
-    aborts before FFmpeg if the freshly measured audio plus lead-in and outro
-    would exceed it (the planned-reel duration budget); it defaults to None so
-    the daily pipeline stays ungated.
+    unchanged. Plan mode passes the reel's own directory. max_total_s is the
+    planned reel's duration budget; without one the SHORTS_MAX_S limit applies.
+    Either way PassageTooLong is raised before FFmpeg if the freshly measured
+    audio plus lead-in and outro would exceed it.
     """
     surah = verse["surah"]
     ayah = verse["ayah"]
@@ -657,15 +662,15 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
         audio_duration = get_audio_duration(audio_path)
         log(f"  Audio duration: {audio_duration:.1f}s")
 
-        # 4b. Duration budget gate (planned reels): abort before any FFmpeg work.
-        if max_total_s is not None:
-            projected = audio_duration + AUDIO_DELAY_S + EXTRA_DURATION_S
-            if projected > max_total_s:
-                raise RuntimeError(
-                    f"audio {audio_duration:.1f}s plus {AUDIO_DELAY_S + EXTRA_DURATION_S:.1f}s "
-                    f"lead-in and outro is {projected:.1f}s, over the {max_total_s:.0f}s budget; "
-                    "choose a shorter passage or a faster reciter"
-                )
+        # 4b. Duration gate: abort before any FFmpeg work on a passage too long to post.
+        limit = SHORTS_MAX_S if max_total_s is None else max_total_s
+        projected = audio_duration + AUDIO_DELAY_S + EXTRA_DURATION_S
+        if projected > limit:
+            raise PassageTooLong(
+                f"audio {audio_duration:.1f}s plus {AUDIO_DELAY_S + EXTRA_DURATION_S:.1f}s "
+                f"lead-in and outro is {projected:.1f}s, over the {limit:.0f}s budget; "
+                "choose a shorter passage or a faster reciter"
+            )
 
         # 4c. Fetch translations up front (planned reels) so a missing one aborts early.
         translations, translation_credit = None, None
