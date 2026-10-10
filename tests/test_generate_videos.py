@@ -84,23 +84,45 @@ class FetchAyahTextsTests(unittest.TestCase):
 
 
 class TranslationTests(unittest.TestCase):
-    def _get(self, texts):
-        def fake(url, timeout):
-            ayah = int(url.rsplit(":", 1)[1].split("/")[0])
-            return _Response({"data": {"text": texts[ayah], "edition": {"englishName": "Sample Edition"}}})
-        return fake
+    def _get(self, texts, name="Sample Translation"):
+        calls = []
 
-    def test_returns_verbatim_text_and_the_edition_the_api_names(self):
-        with mock.patch.object(gv.requests, "get", side_effect=self._get({3: " One. ", 4: "Two."})), \
+        def fake(url, params, timeout):
+            calls.append((url, params))
+            text = texts[int(params["verse_key"].split(":")[1])]
+            entries = [] if text is None else [{"resource_id": 20, "text": text}]
+            return _Response({"translations": entries, "meta": {"translation_name": name}})
+        return fake, calls
+
+    def _fetch(self, texts, start, end):
+        fake, calls = self._get(texts)
+        with mock.patch.object(gv.requests, "get", side_effect=fake), \
                 mock.patch.object(gv.time, "sleep"):
-            translations, credit = gv.fetch_translations(2, 3, 4)
+            return gv.fetch_translations(2, start, end), calls
+
+    def test_returns_the_text_and_the_translation_name_the_api_reports(self):
+        (translations, credit), calls = self._fetch({3: " One. ", 4: "Two."}, 3, 4)
         self.assertEqual(translations, {3: "One.", 4: "Two."})
-        self.assertEqual(credit, "Sample Edition")
+        self.assertEqual(credit, "Sample Translation")
+        self.assertEqual([c[1]["verse_key"] for c in calls], ["2:3", "2:4"])
+        self.assertTrue(calls[0][0].endswith(f"/quran/translations/{gv.TRANSLATION_ID}"))
+
+    def test_removes_the_inline_footnote_markers_and_nothing_else(self):
+        marked = 'The sea<sup foot_note=1234>1</sup> is wide, the sky <sup foot_note=99>12</sup>'
+        (translations, _), _ = self._fetch({3: marked}, 3, 3)
+        self.assertEqual(translations, {3: "The sea is wide, the sky"})
+
+    def test_other_markup_aborts_the_reel(self):
+        with self.assertRaisesRegex(RuntimeError, "markup"):
+            self._fetch({3: "One <b>bold</b>"}, 3, 3)
 
     def test_an_empty_translation_aborts_the_reel(self):
-        with mock.patch.object(gv.requests, "get", side_effect=self._get({3: "  "})):
-            with self.assertRaisesRegex(RuntimeError, "empty"):
-                gv.fetch_translations(2, 3, 3)
+        with self.assertRaisesRegex(RuntimeError, "empty"):
+            self._fetch({3: "  "}, 3, 3)
+
+    def test_a_missing_translation_aborts_the_reel(self):
+        with self.assertRaisesRegex(RuntimeError, "empty"):
+            self._fetch({3: None}, 3, 3)
 
 
 class AudioFallbackTests(unittest.TestCase):
