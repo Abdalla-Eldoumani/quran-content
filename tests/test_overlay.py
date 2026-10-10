@@ -86,6 +86,23 @@ class TranslationFitTests(unittest.TestCase):
         self.assertEqual(" ".join(" ".join(page) for page in pages), text)
 
 
+class DrawableTests(unittest.TestCase):
+    def test_characters_the_font_draws_as_nothing_are_refused(self):
+        for char in ("\u02bf", "\ufdfa"):
+            with self.subTest(char=char):
+                with self.assertRaises(RuntimeError) as ctx:
+                    overlay.fit_translation_pages(f"sample {char} text", 400)
+                self.assertIn(f"U+{ord(char):04X}", str(ctx.exception))
+
+    def test_letters_with_a_dot_below_are_composed_and_accepted(self):
+        text = "Sample \u1e25 \u1e24 \u1e63 \u1e6d \u1e0d \u1e93 text, [and] \u201cquoted\u201d - done."
+        size, pages = overlay.fit_translation_pages(text, 400)
+        self.assertEqual(" ".join(" ".join(page) for page in pages), text)
+
+    def test_spaces_and_format_characters_are_not_flagged(self):
+        overlay.require_drawable("two  words\u00a0here\u200b\n")
+
+
 class InkTests(unittest.TestCase):
     def test_a_line_without_tall_marks_keeps_the_standard_extent(self):
         self.assertEqual(overlay.measure_ink([PHRASE]), overlay.default_ink())
