@@ -34,6 +34,34 @@ class CaptionTests(unittest.TestCase):
         self.assertIn("Translation: Sample Edition", captions.build_caption(shown))
         self.assertIn("Translation: Sample Edition", captions.build_youtube_description(shown))
 
+    def test_footage_credit_names_the_photographer_and_links_the_pexels_page(self):
+        record = {**RECORD, "background": {"id": 7, "url": "https://example.test/video/7",
+                                           "photographer": "Sample Person"}}
+        line = "Footage by Sample Person on Pexels: https://example.test/video/7"
+        self.assertIn(line, captions.build_caption(record))
+        self.assertIn(line, captions.build_youtube_description(record))
+
+    def test_no_footage_line_without_a_complete_background_record(self):
+        for background in (None, {}, {"photographer": "Sample Person"}, {"url": "https://example.test/7"}):
+            record = {**RECORD, "background": background}
+            self.assertNotIn("Footage by", captions.build_caption(record))
+        self.assertNotIn("Footage by", captions.build_caption(RECORD))
+
+    def test_quran_foundation_credit_is_on_every_post(self):
+        self.assertIn("Quran data provided by Quran Foundation.", captions.build_caption(RECORD))
+        self.assertIn("Quran data provided by Quran Foundation.", captions.build_youtube_description(RECORD))
+
+    def test_credits_sit_together_above_the_closing_line(self):
+        record = {**RECORD, "translation": "Sample Edition",
+                  "background": {"url": "https://example.test/7", "photographer": "Sample Person"}}
+        description = captions.build_youtube_description(record)
+        self.assertEqual(description.split("\n\n")[1].split("\n"), [
+            "Recited by Sheikh Mahmoud Khaleel al-Husary",
+            "Translation: Sample Edition",
+            "Footage by Sample Person on Pexels: https://example.test/7",
+            "Quran data provided by Quran Foundation.",
+        ])
+
     def test_every_rotation_title_fits_the_youtube_limit(self):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "verses.json")
         with open(path, encoding="utf-8") as f:
