@@ -34,7 +34,7 @@ except ImportError:
     pass
 
 from captions import build_caption, build_youtube_description, build_youtube_title
-from generate_videos import OUTPUT_DIR, load_state, load_verses, process_verse, save_state
+from generate_videos import OUTPUT_DIR, PassageTooLong, load_state, load_verses, process_verse, save_state
 from video_record import passage_ref, read_record
 
 GRAPH_API_VERSION = "v25.0"
@@ -450,6 +450,22 @@ def post_only(args, state, total):
     return 0 if ok or args.dry_run else 1
 
 
+def generate_fitting(verses, index):
+    """Render the passage at index, or the next one short enough to post as a Short.
+
+    Returns (index, video_path) for the passage that was rendered, so the rotation
+    cursor moves past the ones skipped.
+    """
+    total = len(verses)
+    for _ in range(total):
+        try:
+            return index, process_verse(verses[index], index + 1, total)
+        except PassageTooLong as e:
+            logger.warning(f"Skipping {passage_ref(verses[index])}: {e}")
+            index = (index + 1) % total
+    raise RuntimeError("no passage in verses.json fits the Shorts length limit")
+
+
 def generate_and_post(args, state, verses):
     """Generate the next verse in the rotation and post it."""
     total = len(verses)
@@ -471,7 +487,7 @@ def generate_and_post(args, state, verses):
         logger.info("Generating video...")
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         try:
-            video_path = process_verse(verse, index + 1, total)
+            index, video_path = generate_fitting(verses, index)
             if not video_path:
                 logger.error("Video generation returned no path")
                 return 2
