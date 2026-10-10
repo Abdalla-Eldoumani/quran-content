@@ -30,48 +30,6 @@ def tearDownModule():
     _log_patch.stop()
 
 
-class BasmalaTests(unittest.TestCase):
-    def test_drops_the_prefix_the_source_adds(self):
-        self.assertEqual(gv.strip_basmala("aa bb cc dd", "aa bb cc"), "dd")
-
-    def test_compares_base_letters_not_marks(self):
-        self.assertEqual(gv.strip_basmala("áa bb cc dd", "aa bb cc"), "dd")
-
-    def test_folds_alef_wasla_to_alef(self):
-        self.assertEqual(gv._skeleton("ٱb"), gv._skeleton("اb"))
-
-    def test_leaves_other_text_alone(self):
-        self.assertEqual(gv.strip_basmala("xx yy zz", "aa bb"), "xx yy zz")
-
-    def test_a_text_that_is_only_the_prefix_is_kept(self):
-        self.assertEqual(gv.strip_basmala("aa bb cc", "aa bb cc"), "aa bb cc")
-
-
-class FetchAyahTextsTests(unittest.TestCase):
-    TEXTS = {(1, 1): "﻿aa bb cc", (5, 1): "aa bb cc dd ee", (5, 2): "ff",
-             (9, 1): "aa bb cc dd"}
-
-    def _fake(self, surah, ayah):
-        return {"text": self.TEXTS[(surah, ayah)],
-                "surah": {"englishName": f"Surah {surah}", "name": f"s{surah}"}}
-
-    def _fetch(self, surah, start, end):
-        with mock.patch.object(gv, "_fetch_ayah", side_effect=self._fake), \
-                mock.patch.object(gv.time, "sleep"):
-            return gv.fetch_ayah_texts(surah, start, end)
-
-    def test_strips_the_basmala_from_ayah_one_using_the_sources_own_1_1(self):
-        texts, name, name_ar = self._fetch(5, 1, 2)
-        self.assertEqual(texts, ["dd ee", "ff"])
-        self.assertEqual((name, name_ar), ("Surah 5", "s5"))
-
-    def test_surah_nine_has_no_basmala_to_strip(self):
-        self.assertEqual(self._fetch(9, 1, 1)[0], ["aa bb cc dd"])
-
-    def test_surah_one_is_kept_whole_and_loses_its_byte_order_mark(self):
-        self.assertEqual(self._fetch(1, 1, 1)[0], ["aa bb cc"])
-
-
 class _Response:
     def __init__(self, payload):
         self._payload = payload
@@ -81,6 +39,48 @@ class _Response:
 
     def json(self):
         return self._payload
+
+
+class FetchAyahTextsTests(unittest.TestCase):
+    VERSES = [{"verse_key": "5:1", "text_uthmani": " aa bb cc "},
+              {"verse_key": "5:2", "text_uthmani": "dd ee"},
+              {"verse_key": "5:3", "text_uthmani": "ff"}]
+    CHAPTER = {"chapter": {"name_simple": "Sample", "name_arabic": "عينة"}}
+
+    def _fetch(self, surah, start, end, verses=None):
+        payloads = {"quran/verses/uthmani": {"verses": self.VERSES if verses is None else verses},
+                    f"chapters/{surah}": self.CHAPTER}
+        calls = []
+
+        def fake(url, params, timeout):
+            calls.append((url, params))
+            return _Response(payloads[url.removeprefix(gv.QURAN_API_BASE + "/")])
+
+        with mock.patch.object(gv.requests, "get", side_effect=fake):
+            return gv.fetch_ayah_texts(surah, start, end), calls
+
+    def test_returns_the_requested_ayahs_in_order_with_outer_whitespace_trimmed(self):
+        (texts, name, name_ar), _ = self._fetch(5, 1, 2)
+        self.assertEqual(texts, ["aa bb cc", "dd ee"])
+        self.assertEqual((name, name_ar), ("Sample", "عينة"))
+
+    def test_ayah_one_is_kept_whole_because_the_source_adds_no_basmala(self):
+        (texts, _, _), _ = self._fetch(5, 1, 1)
+        self.assertEqual(texts, ["aa bb cc"])
+
+    def test_a_chapter_costs_two_requests_however_long_the_range(self):
+        _, calls = self._fetch(5, 1, 3)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1], {"chapter_number": 5})
+
+    def test_an_ayah_the_source_does_not_return_aborts_the_reel(self):
+        with self.assertRaisesRegex(RuntimeError, "no Arabic text"):
+            self._fetch(5, 1, 4)
+
+    def test_a_blank_ayah_aborts_the_reel(self):
+        blank = [{"verse_key": "5:1", "text_uthmani": "  "}]
+        with self.assertRaisesRegex(RuntimeError, "no Arabic text"):
+            self._fetch(5, 1, 1, verses=blank)
 
 
 class TranslationTests(unittest.TestCase):
