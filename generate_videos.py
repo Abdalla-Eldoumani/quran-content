@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 
 # Fix Windows console encoding for Arabic text output
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -41,6 +40,7 @@ STATE_FILE = os.path.join(SCRIPT_DIR, "state.json")
 LOG_FILE = os.path.join(OUTPUT_DIR, "generation.log")
 
 ALQURAN_API_BASE = "https://api.alquran.cloud/v1"
+QURAN_API_BASE = "https://api.quran.com/api/v4"
 PEXELS_API_BASE = "https://api.pexels.com"
 TRANSLATION_EDITION = "en.sahih"
 
@@ -123,65 +123,28 @@ def save_state(state):
 
 # ── API helpers ──────────────────────────────────────────────────────────────
 
-def _fetch_ayah(surah, ayah):
-    url = f"{ALQURAN_API_BASE}/ayah/{surah}:{ayah}/editions/quran-uthmani"
-    resp = requests.get(url, timeout=30)
+def _quran_get(path, **params):
+    resp = requests.get(f"{QURAN_API_BASE}/{path}", params=params, timeout=30)
     resp.raise_for_status()
-    return resp.json()["data"][0]
-
-
-def _clean(text):
-    """Drop the byte-order mark the text source puts on 1:1, and outer whitespace."""
-    return text.replace("\ufeff", "").strip()
-
-
-def _skeleton(word):
-    """Base letters only: marks and tatweel dropped, alef wasla folded to alef."""
-    letters = [c for c in word if unicodedata.category(c).startswith("L") and c != "\u0640"]
-    return "".join("\u0627" if c == "\u0671" else c for c in letters)
-
-
-def strip_basmala(text, basmala):
-    """Drop a basmala the text source prepends to the first ayah of a surah.
-
-    The recitation audio of those ayahs does not include it, so showing it would
-    put words on screen that are never recited. The basmala is read from the
-    same source's own 1:1, and words are compared by base letters because the
-    source marks it slightly differently from one surah to the next.
-    """
-    words, lead = text.split(), basmala.split()
-    if len(words) > len(lead) and [_skeleton(w) for w in words[:len(lead)]] == [_skeleton(w) for w in lead]:
-        return " ".join(words[len(lead):])
-    return text
+    return resp.json()
 
 
 def fetch_ayah_texts(surah, ayah_start, ayah_end):
     """Fetch the Arabic (Uthmani) text of each ayah in a range, as recited.
 
     Returns (texts, surah_name, surah_name_ar) with one string per ayah, so the
-    recitation can be timed ayah by ayah.
+    recitation can be timed ayah by ayah. The text is api.quran.com's
+    text_uthmani, used as served apart from outer whitespace; it has no basmala
+    ahead of ayah 1, so nothing is stripped. One request returns the whole
+    chapter keyed by verse, which keeps a range to two requests.
     """
-    texts = []
-    surah_name = ""
-    surah_name_ar = ""
-
-    for ayah in range(ayah_start, ayah_end + 1):
-        data = _fetch_ayah(surah, ayah)
-        texts.append(_clean(data["text"]))
-        if not surah_name:
-            surah_name = data["surah"]["englishName"]
-            surah_name_ar = data["surah"]["name"]
-        if ayah < ayah_end:
-            time.sleep(1)
-
-    # Surah 1's first ayah is the basmala itself and surah 9 has none.
-    if ayah_start == 1 and surah not in (1, 9):
-        time.sleep(1)
-        texts[0] = strip_basmala(texts[0], _clean(_fetch_ayah(1, 1)["text"]))
-
-    if not any(texts):
+    verses = _quran_get("quran/verses/uthmani", chapter_number=surah)["verses"]
+    by_key = {v["verse_key"]: v["text_uthmani"].strip() for v in verses}
+    texts = [by_key.get(f"{surah}:{ayah}", "") for ayah in range(ayah_start, ayah_end + 1)]
+    if not all(texts):
         raise RuntimeError(f"no Arabic text returned for {surah}:{ayah_start}-{ayah_end}")
-    return texts, surah_name, surah_name_ar
+    chapter = _quran_get(f"chapters/{surah}")["chapter"]
+    return texts, chapter["name_simple"], chapter["name_arabic"]
 
 
 def fetch_translations(surah, ayah_start, ayah_end):
