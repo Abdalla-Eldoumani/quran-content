@@ -113,7 +113,7 @@ The file holds **1,282 entries covering all 6,236 verses** of the Quran:
 - **66 famous standalone verses** come first: Ayat al-Kursi, supplications of the prophets, and other well-known verses.
 - **1,216 passages** cover the rest, mostly five ayahs long and never more than fifteen. Major surahs have curated breakpoints; surahs of 15 ayahs or fewer are kept whole.
 
-At one video per day, the rotation lasts about 3.5 years. A passage's running time follows its recitation, so a few of the longer ones run past three minutes, the length limit for YouTube Shorts.
+At one video per day, the rotation lasts about 3.5 years. A passage's running time follows its recitation, and a daily video must fit the three-minute length limit for YouTube Shorts. When a recitation plus the 4.5 seconds of lead-in and outro would run past 180 seconds, that day's render stops before any encoding, the pipeline moves on to the next passage that fits, and the rotation cursor moves past the skipped one. Skipped passages are not posted.
 
 Five reciters are spread evenly across the entries:
 
@@ -169,15 +169,15 @@ For scenery queries, stick to nature terms and add "aerial", "drone", "timelapse
 
 ## Where the data comes from
 
-- Verse text: [AlQuran Cloud API](https://alquran.cloud/api), `quran-uthmani` edition with full tashkeel
+- Verse text and surah names: [Quran.com API v4](https://api.quran.com/api/v4) from Quran Foundation, the `text_uthmani` field with full tashkeel
 - Recitation audio: [AlQuran Cloud API](https://alquran.cloud/api), one MP3 per ayah, joined for multi-ayah passages
-- Translation (planned reels): the `en.sahih` edition from the AlQuran Cloud API, credited on screen and in captions with the edition name the API reports (Saheeh International)
+- Translation (planned reels): Saheeh International (resource 20) from the Quran.com API, with the inline footnote markers removed, credited on screen and in captions with the name the API reports
 - Word timing: [faster-whisper](https://github.com/SYSTRAN/faster-whisper), measured from the audio file itself
 - Background footage: [Pexels Videos API](https://www.pexels.com/api/); the footage id, page, and photographer are kept in each video's record
 
-No Quranic text is stored in this code. Text, translation, and audio are fetched from the sources above at run time, and the Arabic is drawn exactly as returned.
+No Quranic text is stored in this code. Text, translation, and audio are fetched from the sources above at run time, and the Arabic is drawn exactly as returned, apart from trimming outer whitespace. This source does not prepend the basmala to any ayah, which matches the per-ayah recitation.
 
-One adjustment is made to the returned text. The text source prepends the basmala to the first ayah of 112 surahs, but the per-ayah recitation of those ayahs does not include it. The renderer reads the basmala from the same source's own first ayah of Al-Fatihah and drops it from the start of ayah 1 when it matches, so the screen shows what is recited. Al-Fatihah and At-Tawbah are not touched.
+Quran Foundation's developer terms treat use of its content in a social-media video as end-user use when Quran Foundation is credited in the video, caption, or description. Every caption and YouTube description therefore ends its credit block with "Quran data provided by Quran Foundation." It also names the reciter, the translation when one is shown, and the Pexels photographer with a link to the footage.
 
 ## Tests and CI
 
@@ -187,7 +187,7 @@ ruff check .
 python -m unittest discover -s tests -t .
 ```
 
-The tests cover frame layout and the safe band, text wrapping and pause marks, the basmala rule, the video record, captions, posting identity, read-only dry runs, and the mail settings. Every network, Whisper, FFmpeg, and SMTP boundary is mocked, so the suite uploads and sends nothing.
+The tests cover frame layout and the safe band, text wrapping and pause marks, the text and translation fetch, the Shorts length limit, the video record, captions, posting identity, read-only dry runs, and the mail settings. Every network, Whisper, FFmpeg, and SMTP boundary is mocked, so the suite uploads and sends nothing.
 
 `.github/workflows/ci.yml` runs the linter, a compile check, and the tests on every push to `master` and on pull requests.
 
