@@ -231,7 +231,7 @@ python3 auto_post.py --platform youtube # YouTube only
 
 `--dry-run` renders nothing, calls no platform API, and writes neither `state.json` nor a log file.
 
-`state.json` holds two cursors: `next_index` (which entry to render next) and `next_post_index` (which entry to post next). This lets you render in a batch with `generate_videos.py` and post the videos later with `--post-all`. The history below them keeps the last 100 posts, and the daily run passes over a passage that is already in it, so nothing goes out twice.
+`state.json` holds two cursors: `next_index` (which entry to render next) and `next_post_index` (which entry to post next). This lets you render in a batch with `generate_videos.py` and post the videos later with `--post-all`. The history below them keeps the last 100 posts, and the workflow passes over a passage it finds there, so a video you posted by hand is not made and posted again.
 
 ---
 
