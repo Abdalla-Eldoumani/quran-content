@@ -1,6 +1,6 @@
 """Theme index loader and keyword search for planned reels.
 
-Loads and validates themes.json, the hand-maintained topic index over verified
+Loads and validates themes.json, the hand-maintained topic index of candidate
 passages, and provides case-insensitive whole-word keyword search. Pure standard
 library: this module fetches nothing and holds no religious text. The verified
 flag is surfaced, never filtered, so callers can flag or refuse unverified
