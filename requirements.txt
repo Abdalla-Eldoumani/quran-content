@@ -4,7 +4,7 @@ faster-whisper==1.2.1
 # faster-whisper 1.2.1 cannot open audio with av 19 (av.open rejects its
 # metadata_errors argument), so Whisper timing fails. Hold av at 18.x until
 # faster-whisper supports 19.
-av==18.1.0
+av==18.1.1
 python-dotenv==1.2.4
 google-auth==2.61.0
 google-auth-oauthlib==1.5.0
