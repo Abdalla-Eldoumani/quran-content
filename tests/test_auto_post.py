@@ -196,6 +196,27 @@ class ShortsLimitTests(PostingCase):
         self.assertEqual([h["index"] for h in state["history"]], [6])
         self.assertEqual((state["next_index"], state["next_post_index"]), (7, 7))
 
+    def test_the_daily_job_starts_after_the_passages_post_all_sent(self):
+        self.write_state({"next_index": 0, "next_post_index": 0, "history": []})
+        for i, verse in enumerate(gv.load_verses()[:3]):
+            self.add_video(f"verse_{i + 1:04d}.mp4", _record(i, verse["name"], verse["surah"], verse["ayah"]))
+        self.stub_platforms()
+        self.assertEqual(auto_post.main(["--post-all"]), 0)
+        with self._render(set()) as render:
+            self.assertEqual(auto_post.main([]), 0)
+        self.assertEqual([c.args[1] for c in render.call_args_list], [4])
+
+    def test_the_daily_job_passes_over_a_passage_posted_out_of_turn(self):
+        verse = gv.load_verses()[5]
+        self.add_video("verse_0006.mp4", {**_record(5, verse["name"], verse["surah"], verse["ayah"]),
+                                          "ayah_end": verse["ayah_end"]})
+        self.stub_platforms()
+        self.assertEqual(auto_post.main(["--post-only"]), 0)
+        with self._render(set()) as render:
+            auto_post.main([])
+            auto_post.main([])
+        self.assertEqual([c.args[1] for c in render.call_args_list], [5, 7])
+
     def test_generate_only_moves_the_cursor_past_the_skipped_passages(self):
         with self._render({5}), self.assertLogs("auto_post", "WARNING"):
             self.assertEqual(auto_post.main(["--generate-only"]), 0)
