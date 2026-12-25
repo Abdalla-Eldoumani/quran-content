@@ -1,9 +1,7 @@
 name: Daily Quran Post
 
 on:
-  schedule:
-    - cron: '0 14 * * *'  # 14:00 UTC: 8 AM in Calgary during daylight time, 7 AM otherwise
-  workflow_dispatch:        # Manual trigger for testing
+  workflow_dispatch:  # no schedule, so it runs only when someone starts it
 
 # The job pushes the updated state.json back to the branch.
 permissions:
