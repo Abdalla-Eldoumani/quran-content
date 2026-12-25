@@ -3,5 +3,6 @@ __pycache__/
 output/
 cache/
 .env
+.venv/
 # state.json is intentionally tracked (not ignored) for workflow progress
 state.json.tmp
