@@ -1,6 +1,6 @@
-# Automated Daily Posting: Setup Guide
+# Posting from GitHub Actions: Setup Guide
 
-Set up a GitHub Actions workflow that renders one Quran passage video per day and posts it to Instagram, Facebook, and YouTube.
+Set up the GitHub Actions workflow that renders one Quran passage video and posts it to Instagram, Facebook, and YouTube. In this repo it has no schedule, so it posts only when you start it. Step 4 has the lines that make it run every day.
 
 Every service used here has a free tier that covers one post a day. Setup takes about an hour, once.
 
@@ -9,7 +9,7 @@ Every service used here has a free tier that covers one post a day. Setup takes 
 ## How it works
 
 ```
-Every day at the scheduled time:
+On each run:
 
   GitHub Actions runner starts
     -> Checks out the repo
@@ -188,17 +188,18 @@ The workflow file declares `contents: write` for itself, which is what lets it p
 3. To test it immediately, choose **Run workflow**
 4. Watch the run. If it succeeds, check Instagram, Facebook, and YouTube for the new post.
 
-GitHub also disables scheduled workflows in a repository with no activity for 60 days; pushing a commit or enabling the workflow again restores the schedule.
+### Run it every day
 
-The workflow runs daily at 14:00 UTC, which is 8 AM in Calgary during daylight time and 7 AM otherwise. To change the schedule, edit the `cron` line in `.github/workflows/daily_post.yml`:
+The schedule is off. To turn it on, add two lines under `on:` in `.github/workflows/daily_post.yml`, above `workflow_dispatch`:
 
 ```yaml
-cron: '0 14 * * *'   # 14:00 UTC (default)
-cron: '0 6 * * *'    # 06:00 UTC
-cron: '30 17 * * *'  # 17:30 UTC
+  schedule:
+    - cron: '0 14 * * *'   # 14:00 UTC, 8 AM in Calgary during daylight time and 7 AM otherwise
 ```
 
-Use https://crontab.guru to build a schedule.
+Before you do, check `next_index` in `state.json`, because that is the passage the next run starts from. Pexels footage is not reviewed before it is posted. Use https://crontab.guru to pick another time.
+
+GitHub disables scheduled workflows in a repository with no activity for 60 days; pushing a commit or enabling the workflow again restores the schedule.
 
 ---
 
@@ -212,6 +213,25 @@ After the first successful run:
 - **state.json**: `next_index` and `next_post_index` have each moved forward by one, and the history has an entry naming the passage
 
 To watch ongoing runs, open the **Actions** tab. A failed run shows its log, and GitHub emails you about failed workflows by default.
+
+---
+
+## Posting from your own machine
+
+The same script runs locally, with the keys in `.env`:
+
+```bash
+python3 auto_post.py --dry-run          # read-only: shows what would be rendered and posted
+python3 auto_post.py --generate-only    # render one video, post nothing
+python3 auto_post.py --post-only        # post the latest rendered video
+python3 auto_post.py --post-all         # post every unposted video in output/
+python3 auto_post.py --platform meta    # Meta only
+python3 auto_post.py --platform youtube # YouTube only
+```
+
+`--dry-run` renders nothing, calls no platform API, and writes neither `state.json` nor a log file.
+
+`state.json` holds two cursors: `next_index` (which entry to render next) and `next_post_index` (which entry to post next). This lets you render in a batch with `generate_videos.py` and post the videos later with `--post-all`. The history below them keeps the last 100 posts, and the daily run passes over a passage that is already in it, so nothing goes out twice.
 
 ---
 
@@ -250,7 +270,7 @@ To watch ongoing runs, open the **Actions** tab. A failed run shows its log, and
 
 ## Planned reel delivery (optional)
 
-The planned-reel mode (see the README) emails a finished reel to you for review with `deliver_reel.py`. It reads five variables from the environment or `.env`, listed in `.env.example`:
+The planned-reel mode (see [planned-reels.md](planned-reels.md)) emails a finished reel to you for review with `deliver_reel.py`. It reads five variables from the environment or `.env`, listed in `.env.example`:
 
 ```
 SMTP_HOST=
@@ -285,7 +305,7 @@ The server certificate and hostname are always verified, and the login is only a
 
 ## Maintaining long-term
 
-With 1,282 entries in `verses.json`, the rotation covers all of them before any repeats. At one video per day that is about 3.5 years.
+With 1,282 entries in `verses.json`, the rotation goes through all of them before it starts again. At one video per day that is about 3.5 years.
 
 Routine maintenance:
 - When Meta retires an API version, change `GRAPH_API_VERSION` in both `auto_post.py` and `setup_meta.py`.
