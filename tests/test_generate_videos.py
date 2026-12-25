@@ -183,15 +183,20 @@ class WhisperTests(unittest.TestCase):
 
 class ChunkingTests(unittest.TestCase):
     def test_chunks_keep_marks_with_their_word(self):
-        self.assertEqual(gv.split_into_chunks("a b c d e * f g"), ["a b c d e *", "f g"])
+        self.assertEqual(gv.split_into_chunks("a b c d e * f g h"), ["a b c d e *", "f g h"])
+
+    def test_a_last_chunk_of_one_or_two_words_joins_the_one_before(self):
+        self.assertEqual(gv.split_into_chunks("a b c d e f g h i j k l"), ["a b c d e", "f g h i j k l"])
+        self.assertEqual(gv.split_into_chunks("a b c d e f"), ["a b c d e f"])
+        self.assertEqual(gv.split_into_chunks("a b"), ["a b"])
 
     def test_chunk_to_segment_mapping_covers_every_segment_proportionally(self):
-        ranges = gv._map_chunks_to_segments(num_text_words=10, num_segments=8, words_per_chunk=5)
+        ranges = gv._map_chunks_to_segments([5, 5], num_segments=8)
         self.assertEqual(ranges, [(0, 4), (4, 8)])
 
     def test_chunk_timings_run_from_first_to_last_word_of_each_chunk(self):
         segments = [(0.0, 0.4), (0.5, 0.9), (1.0, 1.4), (1.5, 1.9)]
-        self.assertEqual(gv.build_whisper_chunk_timings(segments, 4, words_per_chunk=2),
+        self.assertEqual(gv.build_whisper_chunk_timings(segments, [2, 2]),
                          [(0.0, 0.9), (1.0, 1.9)])
 
 
@@ -202,42 +207,46 @@ class AnchoredTimingTests(unittest.TestCase):
     HEARD = [(0.1, 0.9), (1.5, 2.2), (2.8, 3.8), (4.2, 5.2), (6.0, 7.6)]
 
     def test_proportional_timing_starts_the_second_ayah_too_early(self):
-        timings = gv.build_whisper_chunk_timings(self.HEARD, 8, words_per_chunk=4)
+        timings = gv.build_whisper_chunk_timings(self.HEARD, [4, 4])
         self.assertLess(timings[1][0], 4.0)
 
     def test_a_missed_word_does_not_pull_the_next_ayah_forward(self):
-        timings = gv.build_whisper_chunk_timings(self.HEARD, 8, words_per_chunk=4, ayah_spans=self.SPANS)
+        timings = gv.build_whisper_chunk_timings(self.HEARD, [4, 4], ayah_spans=self.SPANS)
         self.assertEqual(timings, [(0.1, 3.8), (4.2, 7.6)])
 
     def test_an_ayah_whisper_heard_nothing_in_is_spread_over_its_span(self):
         heard = [(0.1, 0.9), (1.0, 1.8)]
         timings = gv.build_whisper_chunk_timings(
-            heard, 6, words_per_chunk=3, ayah_spans=[(2, 0.0, 2.0), (4, 2.0, 6.0)])
+            heard, [3, 3], ayah_spans=[(2, 0.0, 2.0), (4, 2.0, 6.0)])
         self.assertEqual(timings, [(0.1, 3.0), (3.0, 6.0)])
 
     def test_a_word_that_runs_past_the_last_span_still_belongs_to_the_last_ayah(self):
         heard = [(0.1, 0.9), (7.9, 8.5)]
         timings = gv.build_whisper_chunk_timings(
-            heard, 2, words_per_chunk=1, ayah_spans=[(1, 0.0, 4.0), (1, 4.0, 8.0)])
+            heard, [1, 1], ayah_spans=[(1, 0.0, 4.0), (1, 4.0, 8.0)])
         self.assertEqual(timings, [(0.1, 0.9), (7.9, 8.5)])
 
     def test_chunk_starts_never_run_backwards(self):
         heard = [(0.1, 3.9), (3.5, 4.4), (4.5, 6.0)]
         timings = gv.build_whisper_chunk_timings(
-            heard, 3, words_per_chunk=1, ayah_spans=[(2, 0.0, 4.0), (1, 4.0, 8.0)])
+            heard, [1, 1, 1], ayah_spans=[(2, 0.0, 4.0), (1, 4.0, 8.0)])
         starts = [t[0] for t in timings]
         self.assertEqual(starts, sorted(starts))
 
+    def test_chunks_that_share_one_heard_word_still_get_time_each(self):
+        # six words in the ayah, and Whisper heard only one long one
+        timings = gv.build_whisper_chunk_timings([(0.0, 6.0)], [5, 1], ayah_spans=[(6, 0.0, 6.0)])
+        self.assertEqual(timings, [(0.0, 5.0), (5.0, 6.0)])
+
     def test_spans_that_do_not_cover_the_text_are_an_error(self):
         with self.assertRaises(ValueError):
-            gv.build_whisper_chunk_timings(self.HEARD, 9, ayah_spans=self.SPANS)
+            gv.build_whisper_chunk_timings(self.HEARD, [5, 4], ayah_spans=self.SPANS)
 
     def test_spans_pair_each_ayah_with_its_slice_of_the_audio(self):
-        self.assertEqual(gv._ayah_spans(["aa bb", "cc"], [1.0, 2.0], 3), [(2, 0.0, 1.0), (1, 1.0, 3.0)])
+        self.assertEqual(gv._ayah_spans(["aa bb", "cc"], [1.0, 2.0]), [(2, 0.0, 1.0), (1, 1.0, 3.0)])
 
-    def test_spans_are_dropped_when_the_counts_and_durations_disagree(self):
-        self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0], 3))
-        self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0, 2.0], 4))
+    def test_spans_are_dropped_when_a_duration_is_missing(self):
+        self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0]))
 
 
 class ComposeTests(unittest.TestCase):
@@ -343,6 +352,20 @@ class ProcessVerseTests(unittest.TestCase):
                 ayah_texts=["aa bb cc dd", "ee ff gg hh"], durations=[4.0, 4.0])
         timings = compose.call_args.args[2]
         self.assertEqual(timings[1][0], 6.0)
+
+    def test_a_chunk_never_joins_two_ayahs(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(gv, "build_overlays", wraps=gv.build_overlays) as build:
+            self._run(tmp, 1, ayah_texts=["aa bb cc dd", "ee ff gg hh ii jj kk ll"], durations=[4.0, 8.0])
+        self.assertEqual(build.call_args.args[0], ["aa bb cc dd", "ee ff gg hh ii", "jj kk ll"])
+
+    def test_a_mark_that_opens_an_ayah_stays_with_that_ayah(self):
+        words = [(0.1, 0.9), (1.0, 1.8), (2.0, 2.8), (3.0, 3.8), (6.0, 7.8)]
+        with tempfile.TemporaryDirectory() as tmp:
+            _, compose, _ = self._run(
+                tmp, 1, whisper=mock.Mock(return_value=(words, 0.1)),
+                ayah_texts=["aa bb cc dd", "* ee ff gg hh"], durations=[4.0, 4.0])
+        self.assertEqual([start for start, _ in compose.call_args.args[2]], [0.1, 6.0])
 
     def test_a_planned_reel_is_named_by_passage_and_has_no_rotation_index(self):
         with tempfile.TemporaryDirectory() as tmp:
