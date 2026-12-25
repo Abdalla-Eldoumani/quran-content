@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Plan a themed Quran reel.
 
-Matches a theme slug or a free-text topic to candidate passages from the
-hand-verified theme index, lists them with their reference and verified status,
-and (once measured) writes a reel_plan.json the renderer consumes.
+Matches a theme slug or a free-text topic to candidate passages from the theme
+index, lists them with their reference and verified status, and (once measured)
+writes a reel_plan.json the renderer consumes. The renderer takes only passages
+marked verified, and none in the index is yet.
 
 Plan mode never reads or writes state.json. All recitation audio, text, and
 translation come from the verified APIs at runtime; this module holds no
