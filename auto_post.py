@@ -318,7 +318,7 @@ def post_one_video(video_path, record, state, total, platform=None, dry_run=Fals
     state["history"] = state["history"][-100:]
     if any_succeeded and index is not None:
         state["next_post_index"] = (index + 1) % total
-        if not advance_post_only:
+        if not advance_post_only or state["next_index"] == index:
             state["next_index"] = (index + 1) % total
     save_state(state)
     return any_succeeded
@@ -450,19 +450,24 @@ def post_only(args, state, total):
     return 0 if ok or args.dry_run else 1
 
 
-def generate_fitting(verses, index):
-    """Render the passage at index, or the next one short enough to post as a Short.
+def generate_fitting(verses, index, posted=()):
+    """Render the passage at index, or the next unposted one short enough for a Short.
 
-    Returns (index, video_path) for the passage that was rendered, so the rotation
-    cursor moves past the ones skipped.
+    posted holds the references of passages that already went out. Returns
+    (index, video_path) for the passage that was rendered, so the rotation cursor
+    moves past the ones skipped.
     """
     total = len(verses)
     for _ in range(total):
-        try:
-            return index, process_verse(verses[index], index + 1, total)
-        except PassageTooLong as e:
-            logger.warning(f"Skipping {passage_ref(verses[index])}: {e}")
-            index = (index + 1) % total
+        ref = passage_ref(verses[index])
+        if ref in posted:
+            logger.info(f"Skipping {ref}: already posted")
+        else:
+            try:
+                return index, process_verse(verses[index], index + 1, total)
+            except PassageTooLong as e:
+                logger.warning(f"Skipping {ref}: {e}")
+        index = (index + 1) % total
     raise RuntimeError("no passage in verses.json fits the Shorts length limit")
 
 
@@ -487,7 +492,8 @@ def generate_and_post(args, state, verses):
         logger.info("Generating video...")
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         try:
-            index, video_path = generate_fitting(verses, index)
+            posted = {h.get("passage") for h in state["history"] if any(h["platforms"].values())}
+            index, video_path = generate_fitting(verses, index, posted)
             if not video_path:
                 logger.error("Video generation returned no path")
                 return 2
