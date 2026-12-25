@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Automated daily Quran video posting pipeline.
+Quran video posting pipeline.
 
-Generates one video per day using generate_videos.py and posts it to
-Instagram (Reel), Facebook (Page video), and YouTube (Short). Each video is
+Generates the next video in the rotation with generate_videos.py and posts it
+to Instagram (Reel), Facebook (Page video), and YouTube (Short). Each video is
 posted under the passage named in the record written beside it, never under
 whatever the rotation cursor happens to point at.
 
