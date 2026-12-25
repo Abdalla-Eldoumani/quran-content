@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from itertools import groupby
 
 # Fix Windows console encoding for Arabic text output
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -335,28 +336,31 @@ def fetch_background_video(query, dest):
 # ── Arabic text timing ───────────────────────────────────────────────────────
 
 def split_into_chunks(text, words_per_chunk=WORDS_PER_CHUNK):
-    """Split Arabic text into groups of ~N words, keeping pause marks with their word."""
+    """Split one ayah into groups of ~N words, keeping pause marks with their word.
+
+    A last group of one or two words joins the group before it, because alone it
+    would only flash on the screen.
+    """
     units = overlay.word_units(text)
-    return [" ".join(units[i:i + words_per_chunk]) for i in range(0, len(units), words_per_chunk)]
+    starts = list(range(0, len(units), words_per_chunk))
+    if len(starts) > 1 and len(units) - starts[-1] <= 2:
+        starts.pop()
+    return [" ".join(units[i:j]) for i, j in zip(starts, starts[1:] + [len(units)])]
 
 
-def _map_chunks_to_segments(num_text_words, num_segments, words_per_chunk):
-    """Map text chunk boundaries to segment index ranges via proportional mapping.
+def _map_chunks_to_segments(chunk_words, num_segments):
+    """Map each chunk, given as its word count, to a range of heard segments.
 
     Whisper and the text source tokenize Arabic differently, so the text word
-    count and segment count often don't match. This maps each text chunk to the
-    corresponding segment range proportionally, so timing always works regardless
-    of word count differences.
+    count and segment count often don't match. The mapping is proportional, so
+    timing always works regardless of word count differences.
     """
-    num_chunks = -(-num_text_words // words_per_chunk)  # ceil division
-    ranges = []
-    for i in range(num_chunks):
-        text_start = i * words_per_chunk
-        text_end = min((i + 1) * words_per_chunk, num_text_words)
-        seg_start = round(text_start * num_segments / num_text_words)
-        seg_end = round(text_end * num_segments / num_text_words)
-        seg_start = min(seg_start, num_segments - 1)
-        seg_end = max(seg_start + 1, min(seg_end, num_segments))
+    total = sum(chunk_words)
+    ranges, done = [], 0
+    for words in chunk_words:
+        seg_start = min(round(done * num_segments / total), num_segments - 1)
+        done += words
+        seg_end = max(seg_start + 1, min(round(done * num_segments / total), num_segments))
         ranges.append((seg_start, seg_end))
     return ranges
 
@@ -405,19 +409,20 @@ def _anchored_word_times(whisper_words, ayah_spans):
     holds its midpoint, and that ayah's text words are mapped onto those words
     proportionally. A word Whisper missed therefore shifts the timing inside one
     ayah and never carries into the next, and an ayah Whisper heard nothing in
-    is spread evenly over its span. Returns one (start_s, end_s) per text word.
+    is spread evenly over its span. Text words that share a heard word divide its
+    time, so no two of them start together. Returns one (start_s, end_s) per text word.
     """
     times = []
     last = len(ayah_spans) - 1
     for i, (count, span_start, span_end) in enumerate(ayah_spans):
         upper = float("inf") if i == last else span_end
         heard = [w for w in whisper_words if span_start <= (w[0] + w[1]) / 2 < upper]
-        if heard:
-            for first, stop in _map_chunks_to_segments(count, len(heard), 1):
-                times.append((heard[first][0], heard[stop - 1][1]))
-        else:
-            step = (span_end - span_start) / count
-            times.extend((span_start + j * step, span_start + (j + 1) * step) for j in range(count))
+        heard = heard or [(span_start, span_end)]
+        for (first, stop), sharing in groupby(_map_chunks_to_segments([1] * count, len(heard))):
+            shares = len(list(sharing))
+            start = heard[first][0]
+            step = (heard[stop - 1][1] - start) / shares
+            times.extend((start + j * step, start + (j + 1) * step) for j in range(shares))
     floor, ordered = 0.0, []
     for start, end in times:
         start = max(start, floor)
@@ -426,48 +431,41 @@ def _anchored_word_times(whisper_words, ayah_spans):
     return ordered
 
 
-def _ayah_spans(ayah_texts, durations, num_text_words):
+def _ayah_spans(ayah_texts, durations):
     """Pair each ayah's word count with its span of the audio, or None if they disagree.
 
-    The counts and durations come from different downloads; when they do not
-    line up (a mark opening an ayah joins the previous word, a missing duration)
-    the caller times the whole passage by proportional index instead.
+    The texts and durations come from different downloads; when a duration is
+    missing the caller times the whole passage by proportional index instead.
     """
-    counts = [len(overlay.word_units(text)) for text in ayah_texts]
-    if len(durations) != len(counts) or sum(counts) != num_text_words:
-        log("  WARNING: ayah word counts do not match the audio; timing the passage as a whole")
+    if len(durations) != len(ayah_texts):
+        log("  WARNING: ayah durations do not match the text; timing the passage as a whole")
         return None
     spans, cursor = [], 0.0
-    for count, duration in zip(counts, durations):
-        spans.append((count, cursor, cursor + duration))
+    for text, duration in zip(ayah_texts, durations):
+        spans.append((len(overlay.word_units(text)), cursor, cursor + duration))
         cursor += duration
     return spans
 
 
-def build_whisper_chunk_timings(whisper_segments, num_text_words,
-                                words_per_chunk=WORDS_PER_CHUNK, ayah_spans=None):
+def build_whisper_chunk_timings(whisper_segments, chunk_words, ayah_spans=None):
     """Build chunk timings from Whisper word-level timestamps.
 
-    Whisper and the text source tokenize Arabic differently, so words are
-    matched by proportional index. With ayah_spans (see _anchored_word_times)
-    the matching happens inside each ayah, which keeps a chunk from starting
-    before the recitation reaches its words. Returns a list of (start_s, end_s)
-    tuples per chunk.
+    chunk_words holds the number of text words in each chunk. Whisper and the
+    text source tokenize Arabic differently, so words are matched by proportional
+    index. With ayah_spans (see _anchored_word_times) the matching happens inside
+    each ayah, which keeps a chunk from starting before the recitation reaches its
+    words. Returns a list of (start_s, end_s) tuples per chunk.
     """
-    if ayah_spans is not None:
-        word_times = _anchored_word_times(whisper_segments, ayah_spans)
-        if len(word_times) != num_text_words:
-            raise ValueError(f"ayah spans cover {len(word_times)} words, the text has {num_text_words}")
-        return [(word_times[i][0], word_times[min(i + words_per_chunk, num_text_words) - 1][1])
-                for i in range(0, num_text_words, words_per_chunk)]
-    chunk_ranges = _map_chunks_to_segments(
-        num_text_words, len(whisper_segments), words_per_chunk
-    )
-    timings = []
-    for seg_start, seg_end in chunk_ranges:
-        chunk_start_s = whisper_segments[seg_start][0]
-        chunk_end_s = whisper_segments[seg_end - 1][1]
-        timings.append((chunk_start_s, chunk_end_s))
+    if ayah_spans is None:
+        return [(whisper_segments[first][0], whisper_segments[stop - 1][1])
+                for first, stop in _map_chunks_to_segments(chunk_words, len(whisper_segments))]
+    word_times = _anchored_word_times(whisper_segments, ayah_spans)
+    if len(word_times) != sum(chunk_words):
+        raise ValueError(f"ayah spans cover {len(word_times)} words, the text has {sum(chunk_words)}")
+    timings, first = [], 0
+    for words in chunk_words:
+        timings.append((word_times[first][0], word_times[first + words - 1][1]))
+        first += words
     return timings
 
 
@@ -644,7 +642,6 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
         # 1. Fetch verse text (Arabic only)
         log("  Fetching verse text...")
         ayah_texts, surah_name, surah_name_ar = fetch_ayah_texts(surah, ayah, ayah_end)
-        arabic = " ".join(ayah_texts)
         time.sleep(API_SLEEP_S)
 
         # 2. Fetch audio from AlQuran Cloud (with fallback reciter)
@@ -681,15 +678,16 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
         # 5. Whisper timing (fatal on failure, before any footage is downloaded)
         chunk_timings, audio_delay = None, MIN_AUDIO_DELAY_S
         if subtitles:
-            chunks = split_into_chunks(arabic)
-            num_text_words = len(overlay.word_units(arabic))
+            # Each ayah is split on its own, so a chunk never joins two of them.
+            chunks = [chunk for text in ayah_texts for chunk in split_into_chunks(text)]
+            chunk_words = [len(overlay.word_units(chunk)) for chunk in chunks]
+            num_text_words = sum(chunk_words)
             whisper_segments, speech_onset = transcribe_word_timestamps(audio_path)
             if not 0.6 <= len(whisper_segments) / num_text_words <= 1.6:
                 log(f"  WARNING: Whisper heard {len(whisper_segments)} words for "
                     f"{num_text_words} text words; chunk timing may drift")
-            ayah_spans = _ayah_spans(ayah_texts, per_ayah_durations, num_text_words)
             chunk_timings = build_whisper_chunk_timings(
-                whisper_segments, num_text_words, ayah_spans=ayah_spans)
+                whisper_segments, chunk_words, _ayah_spans(ayah_texts, per_ayah_durations))
             audio_delay = max(0.0, MIN_AUDIO_DELAY_S + CHUNK_ANTICIPATION_S - speech_onset)
             log(f"  Dynamic audio delay: {audio_delay:.3f}s (speech onset: {speech_onset:.3f}s)")
         video_duration = audio_delay + audio_duration + EXTRA_DURATION_S
