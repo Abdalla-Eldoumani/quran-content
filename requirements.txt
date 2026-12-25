@@ -1,5 +1,5 @@
 requests==2.34.2
-Pillow==12.3.0
+Pillow==13.0.0
 faster-whisper==1.2.1
 # faster-whisper 1.2.1 cannot open audio with av 19 (av.open rejects its
 # metadata_errors argument), so Whisper timing fails. Hold av at 18.x until
