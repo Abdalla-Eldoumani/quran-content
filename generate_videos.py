@@ -21,9 +21,11 @@ import tempfile
 import time
 from collections import namedtuple
 from contextlib import suppress
-from itertools import groupby, pairwise
+from difflib import SequenceMatcher
+from itertools import accumulate, pairwise
 from math import inf
 from operator import add, itemgetter
+from urllib.parse import urljoin
 
 # Fix Windows console encoding for Arabic text output
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -36,7 +38,7 @@ from PIL import Image, ImageChops
 
 import overlay
 from captions import build_caption, build_youtube_description, build_youtube_title
-from video_record import passage_ref, read_record, write_record
+from video_record import describe_word_times, passage_ref, read_record, write_record
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
@@ -67,6 +69,15 @@ BREATH_S = 0.25  # a silence this long between two words is a breath
 MIN_PAGE_S = 1.5  # anything shorter would only flash on the screen
 LOOK_AHEAD_S = 0.6  # how long before its first word a page may come on
 DISSOLVE_S = 1.5  # how long a clip takes to dissolve into its beginning when it has to repeat
+
+# The recitations that Quran.com has word times for, by the reciter's name at AlQuran Cloud.
+# There are none for Muhammad Ayyub.
+TIMED_RECITATIONS = {"ar.abdurrahmaansudais": 3, "ar.husary": 6, "ar.alafasy": 7, "ar.minshawi": 9}
+RECITATION_FILES = "https://verses.quran.com/"  # what a file's path in the answer belongs to
+WORD_TIMES_TIMEOUT_S = 8
+SAME_RECORDING_S = 0.1  # two copies of one recording differ by less than this in length
+MIN_HEARD = 0.8  # how many of an ayah's words Whisper has to hear before they're lit one by one
+AYAH_EDGE_S = 1.0  # how far outside its ayah Whisper may hear a word
 
 FALLBACK_RECITER = "ar.alafasy"
 FALLBACK_SCENERY = "ocean waves aerial"
@@ -99,7 +110,8 @@ BACKGROUND_FILTER = (
     "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30"
 )
 
-Word = namedtuple("Word", "text start end")  # a word of an ayah, and when it's recited
+# A word of an ayah and when it's recited. One that isn't lit has a guessed time, just to turn the pages.
+Word = namedtuple("Word", "text start end lit", defaults=(True,))
 
 
 # ── Logging ──────────────────────────────────────────────────────────────────
@@ -372,21 +384,66 @@ def fetch_background_video(query, dest):
 
 # ── Word timing ──────────────────────────────────────────────────────────────
 
-def _map_chunks_to_segments(chunk_words, num_segments):
-    """Map each chunk, given as its word count, to a range of heard segments.
+def _get_or_give_up(url, **params):
+    """GET with a short timeout and one more try, for something a video can be made without."""
+    for last_try in (False, True):
+        try:
+            resp = requests.get(url, params=params, timeout=WORD_TIMES_TIMEOUT_S)
+            resp.raise_for_status()
+            return resp
+        except requests.RequestException:
+            if last_try:
+                raise
+            time.sleep(1)
 
-    Whisper and the text source tokenize Arabic differently, so the text word
-    count and segment count often don't match. The mapping is proportional, so
-    timing always works regardless of word count differences.
+
+def _usable_times(entry, count, duration, copy_path):
+    """Return when each word of an ayah starts and ends, from Quran.com's entry for its recording.
+
+    Raises ValueError unless there is one time for each word on the screen, in order, and the
+    recording they were made for is the one in the video.
     """
-    total = sum(chunk_words)
-    ranges, done = [], 0
-    for words in chunk_words:
-        seg_start = min(round(done * num_segments / total), num_segments - 1)
-        done += words
-        seg_end = max(seg_start + 1, min(round(done * num_segments / total), num_segments))
-        ranges.append((seg_start, seg_end))
-    return ranges
+    # each is [words before it, words up to it, start in ms, end in ms]
+    times = [[int(value) for value in segment] for segment in entry.get("segments") or []]
+    if len(times) != count:
+        raise ValueError(f"{len(times)} word times for {count} words")
+    if [segment[:2] for segment in times] != [[i, i + 1] for i in range(count)] \
+            or any(after[2] < before[2] for before, after in pairwise(times)):
+        raise ValueError("the word times are out of order")
+    with open(copy_path, "wb") as f:
+        f.write(_get_or_give_up(urljoin(RECITATION_FILES, entry["url"])).content)
+    length = get_duration(copy_path)
+    if abs(length - duration) > SAME_RECORDING_S:
+        raise ValueError(f"the word times belong to a recording of {length:.2f}s, not {duration:.2f}s")
+    return [(start / 1000, end / 1000) for _, _, start, end in times]
+
+
+def fetch_word_times(surah, ayah, counts, durations, reciter):
+    """Ask Quran.com when each word of a passage is recited.
+
+    counts holds the number of words on the screen in each ayah, and durations the length of its
+    recording. Returns a list for each ayah with the (start_s, end_s) of its words in that
+    recording, or None where there's nothing to use. The log says why. Nothing is raised, since
+    Whisper can take over.
+    """
+    found = [None] * len(counts)
+    if reciter not in TIMED_RECITATIONS:
+        log(f"  Quran.com has no word times for {reciter}")
+        return found
+    try:
+        answer = _get_or_give_up(f"{QURAN_API_BASE}/quran/recitations/{TIMED_RECITATIONS[reciter]}",
+                                 chapter_number=surah, fields="segments").json()
+        entries = {entry["verse_key"]: entry for entry in answer["audio_files"]}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for i, (count, duration) in enumerate(zip(counts, durations, strict=True)):
+                key = f"{surah}:{ayah + i}"
+                try:
+                    found[i] = _usable_times(entries.get(key, {}), count, duration, os.path.join(tmpdir, "copy.mp3"))
+                except ValueError as e:
+                    log(f"  {key}: {e}")
+    except Exception as e:
+        log(f"  No word times from Quran.com: {type(e).__name__}: {e}")
+    return found
 
 
 _whisper_model = None
@@ -405,92 +462,110 @@ def get_whisper_model():
 def transcribe_word_timestamps(audio_path):
     """Extract word-level timestamps from audio using faster-whisper.
 
-    Returns (word_segments, speech_onset_s) where word_segments is a list of
-    (start_s, end_s) per word, and speech_onset_s is the start time of the first
-    word. Raises RuntimeError when Whisper cannot run or hears no words: the
-    on-screen text is timed from it, so there is no safe fallback.
+    Returns a list of (start_s, end_s, text), one per word it heard. Raises RuntimeError when
+    Whisper cannot run or hears no words.
     """
     try:
         model = get_whisper_model()
         segments, _ = model.transcribe(
             audio_path, language="ar", word_timestamps=True, vad_filter=True
         )
-        word_segments = [(w.start, w.end) for segment in segments for w in (segment.words or [])]
+        word_segments = [(w.start, w.end, w.word) for segment in segments for w in (segment.words or [])]
     except Exception as e:
         raise RuntimeError(f"Whisper timing failed: {type(e).__name__}: {e}") from e
     if not word_segments:
         raise RuntimeError("Whisper timing failed: no words detected in the recitation audio")
-    speech_onset_s = word_segments[0][0]
-    log(f"  Whisper: {len(word_segments)} words detected, speech onset at {speech_onset_s:.3f}s")
-    return word_segments, speech_onset_s
+    log(f"  Whisper: {len(word_segments)} words detected, speech onset at {word_segments[0][0]:.3f}s")
+    return word_segments
 
 
-def _anchored_word_times(whisper_words, ayah_spans):
-    """Time every text word inside its own ayah's span of the recitation.
+# Whisper writes everyday spelling and the mushaf has its own. So alif and hamza are left out of a
+# comparison, and the letters that stand for each other count as one.
+_SPELLING = str.maketrans({"\u0649": "\u064a", "\u0626": "\u064a", "\u0624": "\u0648", "\u0629": "\u0647",
+                           **dict.fromkeys("\u0627\u0671\u0623\u0625\u0622\u0621")})
 
-    ayah_spans holds (text_word_count, start_s, end_s) per ayah, from the
-    measured audio durations. A Whisper word belongs to the ayah whose span
-    holds its midpoint, and that ayah's text words are mapped onto those words
-    proportionally. A word Whisper missed therefore shifts the timing inside one
-    ayah and never carries into the next, and an ayah Whisper heard nothing in
-    is spread evenly over its span. Text words that share a heard word divide its
-    time, so no two of them start together. Returns one (start_s, end_s) per text word.
+
+def _plain(text):
+    return overlay.letters(text).translate(_SPELLING)
+
+
+def pair_by_letters(units, heard):
+    """Find the words of the text in what Whisper heard.
+
+    heard holds (start_s, end_s, text) per word. Only the letters are compared, one after the
+    other, so it doesn't matter that Whisper splits a word in two, joins two of them, or puts in
+    the number of an ayah. Returns the (start_s, end_s) of every unit, or None for one of which it
+    heard less than half.
     """
-    times = []
-    last = len(ayah_spans) - 1
-    for i, (count, span_start, span_end) in enumerate(ayah_spans):
-        upper = float("inf") if i == last else span_end
-        heard = [w for w in whisper_words if span_start <= (w[0] + w[1]) / 2 < upper]
-        heard = heard or [(span_start, span_end)]
-        for (first, stop), sharing in groupby(_map_chunks_to_segments([1] * count, len(heard))):
-            shares = len(list(sharing))
-            start = heard[first][0]
-            step = (heard[stop - 1][1] - start) / shares
-            times.extend((start + j * step, start + (j + 1) * step) for j in range(shares))
-    floor, ordered = 0.0, []
-    for start, end in times:
-        start = max(start, floor)
-        floor = start
-        ordered.append((start, max(end, start)))
-    return ordered
+    text = [(letter, i) for i, unit in enumerate(units) for letter in _plain(unit)]
+    sound = []
+    for start, end, said in heard:
+        said = _plain(said)
+        edges = [start + (end - start) * i / len(said) for i in range(len(said) + 1)] if said else []
+        sound += zip(said, pairwise(edges))
+    places = [[] for _ in units]
+    matcher = SequenceMatcher(None, [letter for letter, _ in text], [letter for letter, _ in sound], autojunk=False)
+    for a, b, size in matcher.get_matching_blocks():
+        for i in range(size):
+            places[text[a + i][1]].append(sound[b + i][1])
+    return [(found[0][0], found[-1][1]) if found and 2 * len(found) >= len(_plain(unit)) else None
+            for unit, found in zip(units, places)]
 
 
-def _ayah_spans(ayah_texts, durations):
-    """Pair each ayah's word count with its span of the audio, or None if they disagree.
+def _fill_in(found, start, end):
+    """Give every word of an ayah a time, from the ones that were heard between start and end.
 
-    The texts and durations come from different downloads; when a duration is
-    missing the caller times the whole passage by proportional index instead.
+    A word can't start before its ayah does, and one that wasn't heard gets its share of the time
+    between its neighbours.
     """
-    if len(durations) != len(ayah_texts):
-        log("  WARNING: ayah durations do not match the text; timing the passage as a whole")
-        return None
-    spans, cursor = [], 0.0
-    for text, duration in zip(ayah_texts, durations):
-        spans.append((len(overlay.word_units(text)), cursor, cursor + duration))
-        cursor += duration
-    return spans
+    known = [(-1, start)]
+    for i, times in enumerate(found):
+        if times:
+            known.append((i, min(max(times[0], known[-1][1]), end)))
+    known.append((len(found), end))
+    starts = [a + (b - a) * k / (j - i) for (i, a), (j, b) in pairwise(known) for k in range(j - i)][1:]
+    return [(a, min(max(times[1], a), b) if times else b)
+            for times, (a, b) in zip(found, pairwise([*starts, end]))]
 
 
-def build_whisper_chunk_timings(whisper_segments, chunk_words, ayah_spans=None):
-    """Build chunk timings from Whisper word-level timestamps.
+def _spread(units, start, end):
+    """Guess when each word of an ayah comes from how much text is before it. Good enough to turn pages."""
+    done = list(accumulate(map(len, units), initial=0))
+    return list(pairwise(start + (end - start) * part / done[-1] for part in done))
 
-    chunk_words holds the number of text words in each chunk. Whisper and the
-    text source tokenize Arabic differently, so words are matched by proportional
-    index. With ayah_spans (see _anchored_word_times) the matching happens inside
-    each ayah, which keeps a chunk from starting before the recitation reaches its
-    words. Returns a list of (start_s, end_s) tuples per chunk.
+
+def time_words(ayah_units, surah, ayah, reciter, audio_path, durations):
+    """Find out when every word is recited, on the clock of the whole recitation.
+
+    Quran.com's times come first and Whisper is asked for the rest. An ayah that neither of them
+    can time is shown whole, because nothing on the screen may look like it follows the voice when
+    it doesn't. Returns the Words of each ayah and the name of the clock they follow, or None.
     """
-    if ayah_spans is None:
-        return [(whisper_segments[first][0], whisper_segments[stop - 1][1])
-                for first, stop in _map_chunks_to_segments(chunk_words, len(whisper_segments))]
-    word_times = _anchored_word_times(whisper_segments, ayah_spans)
-    if len(word_times) != sum(chunk_words):
-        raise ValueError(f"ayah spans cover {len(word_times)} words, the text has {sum(chunk_words)}")
-    timings, first = [], 0
-    for words in chunk_words:
-        timings.append((word_times[first][0], word_times[first + words - 1][1]))
-        first += words
-    return timings
+    spans = list(pairwise(accumulate(durations, initial=0.0)))
+    published = fetch_word_times(surah, ayah, [len(units) for units in ayah_units], durations, reciter)
+    heard = []
+    if not all(published):
+        try:
+            heard = transcribe_word_timestamps(audio_path)
+        except RuntimeError as e:
+            log(f"  {e}")
+    pairs = iter(pair_by_letters([unit for units in ayah_units for unit in units], heard))
+    ayahs, clocks = [], []
+    for number, (units, times, (start, end)) in enumerate(zip(ayah_units, published, spans, strict=True), start=ayah):
+        found = [next(pairs) for _ in units]
+        if times:
+            clock, times = "Quran.com", [(start + a, start + b) for a, b in times]
+        else:
+            found = [t if t and start - AYAH_EDGE_S <= t[0] < end + AYAH_EDGE_S else None for t in found]
+            count = sum(map(bool, found))
+            if count >= MIN_HEARD * len(units):
+                clock, times = f"Whisper ({WHISPER_MODEL_SIZE})", _fill_in(found, start, end)
+            else:
+                log(f"  {surah}:{number} is shown whole: Whisper heard {count} of its {len(units)} words")
+                clock, times = None, _spread(units, start, end)
+        ayahs.append([Word(unit, *t, lit=clock is not None) for unit, t in zip(units, times)])
+        clocks.append(clock)
+    return ayahs, clocks
 
 
 # ── Pages ────────────────────────────────────────────────────────────────────
@@ -615,8 +690,9 @@ def build_screen(ayahs, audio_duration, footer, translation=None):
                 for i, part in enumerate(parts)]
 
     ayah_track = [
-        overlay.Page(turn, overlay.ayah_marks(page_lines, [word.start - ANTICIPATION_S for word in page],
-                                              size, pitch, top + height / 2))
+        overlay.Page(turn, overlay.ayah_marks(
+            page_lines, [word.start - ANTICIPATION_S if word.lit else None for word in page],
+            size, pitch, top + height / 2))
         for turn, page_lines, page in zip(turns, lines, pages)]
     last_line = [overlay.Page(-inf, overlay.last_line_marks(footer, credit))]
     return [track for track in (ayah_track, translation_track, last_line) if track]
@@ -809,18 +885,15 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             log("  Fetching translations...")
             translations, translation_credit = fetch_translations(surah, ayah, ayah_end)
 
-        # 5. Whisper timing (fatal on failure, before any footage is downloaded)
-        ayahs, audio_delay = None, MIN_AUDIO_DELAY_S
+        # 5. When each word is recited, before any footage is downloaded
+        ayahs, audio_delay, word_times = None, MIN_AUDIO_DELAY_S, {}
         if subtitles:
+            log("  Timing the words...")
             units = [overlay.word_units(text) for text in ayah_texts]
-            num_text_words = sum(map(len, units))
-            whisper_segments, speech_onset = transcribe_word_timestamps(audio_path)
-            if not 0.6 <= len(whisper_segments) / num_text_words <= 1.6:
-                log(f"  WARNING: Whisper heard {len(whisper_segments)} words for "
-                    f"{num_text_words} text words; word timing may drift")
-            timings = iter(build_whisper_chunk_timings(
-                whisper_segments, [1] * num_text_words, _ayah_spans(ayah_texts, per_ayah_durations)))
-            ayahs = [[Word(unit, *next(timings)) for unit in ayah_units] for ayah_units in units]
+            ayahs, clocks = time_words(units, surah, ayah, reciter_used, audio_path, per_ayah_durations)
+            word_times = {f"{surah}:{number}": clock for number, clock in enumerate(clocks, start=ayah)}
+            log(f"  Word times: {describe_word_times(word_times)}")
+            speech_onset = ayahs[0][0].start
             audio_delay = max(0.0, MIN_AUDIO_DELAY_S + ANTICIPATION_S - speech_onset)
             log(f"  Dynamic audio delay: {audio_delay:.3f}s (speech onset: {speech_onset:.3f}s)")
         video_duration = audio_delay + audio_duration + EXTRA_DURATION_S
@@ -846,7 +919,7 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             trans_args = None
             if translations is not None:
                 trans_args = ([translations[num] for num in range(ayah, ayah_end + 1)], translation_credit)
-            log(f"  Laying out {num_text_words} words...")
+            log(f"  Laying out {sum(map(len, units))} words...")
             tracks = build_screen(ayahs, audio_duration, footer, trans_args)
             log(f"  Composing {len(tracks[0])} pages with FFmpeg...")
             compose_video(bg_path, tracks, audio_path, output_path, video_duration, audio_delay)
@@ -864,6 +937,7 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             "index": number - 1 if number else None,
             "reciter": reciter,
             "reciter_used": reciter_used,
+            "word_times": word_times,
             "translation": translation_credit,
             "background": background,
         })
@@ -997,11 +1071,13 @@ def main():
 
     successes = 0
     failures = []
+    word_times = {}
 
     for idx, verse in to_generate:
         try:
-            if process_verse(verse, idx + 1, total_all, subtitles=use_subtitles):
+            if path := process_verse(verse, idx + 1, total_all, subtitles=use_subtitles):
                 successes += 1
+                word_times.update(read_record(path)["word_times"])
                 if update_state:
                     state["next_index"] = (idx + 1) % total_all
                     save_state(state)
@@ -1016,6 +1092,7 @@ def main():
         log(f"FAILED ({len(failures)}):")
         for name in failures:
             log(f"  - {name}")
+    log(f"Word times: {describe_word_times(word_times)}")
     log(f"Output directory: {OUTPUT_DIR}")
 
     save_log()
