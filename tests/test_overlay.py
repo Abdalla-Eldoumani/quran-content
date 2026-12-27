@@ -193,8 +193,10 @@ class PlacingTests(unittest.TestCase):
         middle = overlay.SAFE_TOP + overlay.TEXT_HEIGHT / 2
         for size in (overlay.MIN_SIZE, overlay.LARGE, overlay.MAX_SIZE):
             with self.subTest(size=size):
-                lines = [[TALL]] * overlay._most_lines(size, overlay.TEXT_HEIGHT)
+                # a low sign over a tall one needs the most room
+                lines = ([["\u062d\u062c\u0650"], [TALL]] * 3)[:overlay._most_lines(size, overlay.TEXT_HEIGHT)]
                 pitch = overlay.line_pitch([lines], size)
+                self.assertGreater(pitch, 1.5 * size)
                 self.assertLessEqual(pitch, overlay.LINE_PITCH * size)
                 self.assertLessEqual(overlay.ayah_height([lines], size, pitch), overlay.TEXT_HEIGHT)
                 marks = overlay.ayah_marks(lines, [0] * len(lines), size, pitch, middle)
