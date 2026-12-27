@@ -528,9 +528,9 @@ def _fill_in(found, start, end):
             for times, (a, b) in zip(found, pairwise([*starts, end]))]
 
 
-def _spread(units, start, end):
-    """Guess when each word of an ayah comes from how much text is before it. Good enough to turn pages."""
-    done = list(accumulate(map(len, units), initial=0))
+def _spread(texts, start, end):
+    """Share the time from start to end out over some texts by their length. Good enough to turn pages."""
+    done = list(accumulate(map(len, texts), initial=0))
     return list(pairwise(start + (end - start) * part / done[-1] for part in done))
 
 
@@ -658,7 +658,8 @@ def build_screen(ayahs, audio_duration, footer, translation=None):
     never joins two of them. For a planned reel, translation is (text of each
     ayah, name of the translation). It turns together with the ayah it belongs
     to, and one that is too long for its place even at the smallest size is shown
-    in parts of equal length. Returns the tracks that overlay.text_frames draws.
+    in parts, each for as long as its length asks. Returns the tracks that
+    overlay.text_frames draws.
     """
     room = overlay.TEXT_HEIGHT if translation is None else overlay.ROOM_ABOVE_TRANSLATION
     size = overlay.choose_size([_texts(phrase) for words in ayahs for phrase in split_into_phrases(words)], room)
@@ -683,11 +684,10 @@ def build_screen(ayahs, audio_duration, footer, translation=None):
         for (font_size, parts), ayah_pages in zip(fitted, pages_by_ayah):
             start, first = turns[first], first + len(ayah_pages)
             end = turns[first] if first < len(turns) else audio_duration
-            share = (end - max(start, 0)) / len(parts)
+            times = _spread([" ".join(part) for part in parts], max(start, 0), end)
             translation_track += [
-                overlay.Page(start if i == 0 else max(start, 0) + i * share,
-                             overlay.translation_marks(part, font_size, top + below))
-                for i, part in enumerate(parts)]
+                overlay.Page(start if i == 0 else begin, overlay.translation_marks(part, font_size, top + below))
+                for i, (part, (begin, _)) in enumerate(zip(parts, times))]
 
     ayah_track = [
         overlay.Page(turn, overlay.ayah_marks(
