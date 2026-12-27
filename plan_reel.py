@@ -35,7 +35,7 @@ from generate_videos import (
     API_SLEEP_S,
     AUDIO_DELAY_S,
     EXTRA_DURATION_S,
-    get_audio_duration,
+    get_duration,
 )
 from video_record import passage_ref
 
@@ -113,7 +113,7 @@ def measure_passage(surah, ayah, ayah_end, reciter):
         if not (os.path.exists(cache_path) and os.path.getsize(cache_path) > 0):
             _download_ayah_audio(surah, ayah_num, reciter, cache_path)
             time.sleep(API_SLEEP_S)
-        durations.append(get_audio_duration(cache_path))
+        durations.append(get_duration(cache_path))
     return durations, sum(durations)
 
 
