@@ -1,71 +1,228 @@
-"""Tests for the frame overlay: text layout, geometry and legibility.
+"""Tests for the text on the screen: words, lines, places, what is shown when, and legibility.
 
-Arabic fixtures are neutral placeholder phrases written as escapes (meaning
-"hello world"); no religious text appears in this file.
+Arabic fixtures are neutral placeholder phrases (meaning "hello world"); no
+religious text appears in this file.
 """
 
 import importlib.util
-import os
-import tempfile
 import unittest
+from math import inf
+from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 import overlay
 
 HELLO = "مرحبا"
 WORLD = "بالعالم"
 PHRASE = f"{HELLO} {WORLD}"
+NUMBERED = f"{HELLO} {WORLD}\u00a0٥"  # the font draws the number after the last word as the ayah's marker
 FOOTER = overlay.Footer(PHRASE, "Sample Surah", "1:1")
 # a pause sign rises far above ordinary vowels
-TALL = f"{HELLO} \u06d6 {WORLD}"
+TALL = f"{HELLO}\u06d6"
+SIZE = overlay.LARGE
 
 
-def _is_presentation_form(ch):
-    return 0xFB50 <= ord(ch) <= 0xFDFF or 0xFE70 <= ord(ch) <= 0xFEFF
+def _marks(lines, size=SIZE, pitch=300):
+    return overlay.ayah_marks(lines, [0] * sum(map(len, lines)), size, pitch, 800)
 
 
-class TextLayoutTests(unittest.TestCase):
+def _ink(marks):
+    """The marks fully lit on an empty frame."""
+    return overlay.text_frame([[overlay.Page(-inf, [mark._replace(start=None) for mark in marks])]], 0)
+
+
+class WordTests(unittest.TestCase):
     def test_text_layout_support_is_present(self):
         overlay.require_text_layout()
 
-    def test_word_units_keep_a_mark_with_the_word_before_it(self):
+    def test_a_sign_by_itself_stays_with_the_word_before_it(self):
         self.assertEqual(overlay.word_units("aa * bb"), ["aa *", "bb"])
         self.assertEqual(overlay.word_units("aa * # bb"), ["aa * #", "bb"])
 
-    def test_word_units_join_back_to_the_source(self):
-        text = f"{HELLO}  {WORLD} * {HELLO}"
-        self.assertEqual(" ".join(overlay.word_units(text)), " ".join(text.split()))
+    def test_a_sign_that_opens_an_ayah_stays_with_the_word_after_it(self):
+        self.assertEqual(overlay.word_units("* aa bb"), ["* aa", "bb"])
 
-    def test_the_sukoon_changes_only_where_it_is_drawn(self):
-        text = f"{HELLO}\u0652 {WORLD}"
-        self.assertEqual(overlay.drawn_marks(text), f"{HELLO}\u06e1 {WORLD}")
-        self.assertEqual(" ".join(overlay.wrap_arabic(text)), text)
+    def test_words_join_back_to_the_source_exactly(self):
+        for text in (NUMBERED, f"* {PHRASE}", f"{PHRASE} * {HELLO}"):
+            with self.subTest(text=text):
+                self.assertEqual(" ".join(overlay.word_units(text)), text)
 
-    def test_wrapped_lines_are_slices_of_the_source_and_fit_the_panel(self):
-        text = " ".join([PHRASE] * 20)
-        lines = overlay.wrap_arabic(text)
-        self.assertGreater(len(lines), 1)
-        self.assertEqual(" ".join(lines), text)
-        font = overlay._arabic_font()
-        for line in lines:
-            self.assertLessEqual(overlay.arabic_width(line, font), overlay.TEXT_WIDTH)
-            self.assertFalse(any(_is_presentation_form(c) for c in line))
+    def test_the_number_of_the_ayah_stays_with_its_last_word(self):
+        self.assertEqual(overlay.word_units(NUMBERED), [HELLO, f"{WORLD}\u00a0٥"])
+
+    def test_a_pause_sign_is_found_on_its_word(self):
+        self.assertTrue(overlay.has_pause_sign(TALL))
+        self.assertFalse(overlay.has_pause_sign(HELLO))
+
+    def test_the_three_dots_are_not_a_place_to_stop_by_themselves(self):
+        self.assertFalse(overlay.has_pause_sign(f"{HELLO}\u06db"))
+
+    def test_a_word_without_its_signs_is_its_letters(self):
+        self.assertEqual(overlay.letters(TALL), HELLO)
+        self.assertEqual(overlay.letters(f"{WORLD}\u00a0٥"), WORLD)
+
+    def test_except_stays_with_what_comes_before_it(self):
+        self.assertTrue(overlay.leans_on(WORLD, "\u0625\u0650\u0644\u0651\u064e\u0627"))
+        self.assertFalse(overlay.leans_on(WORLD, HELLO))
+
+    def test_some_words_need_the_one_after_them(self):
+        for word in ("من", "ولم", "قالوا", "يقولون", "ٱلذين", "لئلا", "إنما", "كلما"):
+            with self.subTest(word=word):
+                self.assertTrue(overlay.leans_on(word, HELLO))
+
+    def test_a_word_that_is_open_at_its_end_runs_on(self):
+        self.assertTrue(overlay.runs_on("كتابُ"))
+        for word in ("ٱلكتابُ", "كتابٌ", "كتابهُ", HELLO, "aa"):
+            with self.subTest(word=word):
+                self.assertFalse(overlay.runs_on(word))
+
+
+class DrawnTextTests(unittest.TestCase):
+    def test_the_text_reaches_the_font_as_it_came(self):
+        text = f"* {HELLO}\u06e1 {WORLD}\u0652\u06d6 {NUMBERED}"
+        lines = overlay.set_lines(overlay.word_units(text), SIZE)
+        with mock.patch.object(overlay, "_mark", wraps=overlay._mark) as draw:
+            _marks(lines)
+        self.assertEqual(" ".join(call.args[0] for call in draw.call_args_list), text)
+
+    def test_the_sukoon_and_the_sign_of_a_silent_letter_are_two_signs(self):
+        # The mushaf puts a circle on a letter that isn't said. A text that writes its sukoon
+        # as U+0652 would come out with that circle, so it doesn't belong to this font.
+        sukoon, silent = (_ink(_marks([[f"\u0628{sign}"]])) for sign in ("\u06e1", "\u0652"))
+        self.assertIsNotNone(ImageChops.difference(sukoon, silent).getbbox())
 
     @unittest.skipUnless(importlib.util.find_spec("uharfbuzz"), "uharfbuzz is a dev dependency")
-    def test_pillow_width_matches_a_direct_harfbuzz_shaping(self):
+    def test_the_width_of_a_line_matches_a_direct_harfbuzz_shaping(self):
         import uharfbuzz as hb
 
         face = hb.Face(hb.Blob.from_file_path(overlay.ARABIC_FONT_PATH))
-        font = hb.Font(face)
         buf = hb.Buffer()
-        buf.add_str(PHRASE)
+        buf.add_str(NUMBERED)
         buf.guess_segment_properties()
-        hb.shape(font, buf, {"kern": True, "liga": True})
+        hb.shape(hb.Font(face), buf)
         self.assertTrue(all(info.codepoint != 0 for info in buf.glyph_infos), "a glyph is missing")
-        advance = sum(pos.x_advance for pos in buf.glyph_positions) * overlay.ARABIC_SIZE / face.upem
-        drawn = overlay.arabic_width(PHRASE, overlay._arabic_font())
-        self.assertAlmostEqual(drawn, advance, delta=2.0)
+        advance = sum(pos.x_advance for pos in buf.glyph_positions) * SIZE / face.upem
+        self.assertAlmostEqual(overlay.line_width(overlay.word_units(NUMBERED), SIZE), advance, delta=2.0)
+
+    def test_words_drawn_alone_stand_where_the_whole_line_has_them(self):
+        units = overlay.word_units(NUMBERED)
+        alone = _ink(_marks([units])).getbbox()
+        whole = _ink(_marks([[NUMBERED]])).getbbox()
+        for a, b in zip(alone, whole):
+            self.assertAlmostEqual(a, b, delta=1)
+
+
+class LineTests(unittest.TestCase):
+    def test_lines_are_slices_of_the_page_and_fit_the_width(self):
+        units = [HELLO, WORLD] * 3
+        lines = overlay.set_lines(units, SIZE)
+        self.assertEqual(len(lines), 3)
+        self.assertEqual([unit for line in lines for unit in line], units)
+        for line in lines:
+            self.assertLessEqual(overlay.line_width(line, SIZE), overlay.LINE_WIDTH)
+
+    def test_a_page_that_fits_one_line_keeps_it(self):
+        self.assertEqual(overlay.set_lines([HELLO, WORLD], 80), [[HELLO, WORLD]])
+
+    def test_the_first_line_is_filled_before_the_next(self):
+        units = [HELLO, WORLD, HELLO, WORLD]
+        first, _ = overlay.set_lines(units, SIZE)
+        self.assertGreater(overlay.line_width(units[:len(first) + 1], SIZE), overlay.LINE_WIDTH)
+
+    def test_no_short_word_is_left_alone_on_the_last_line(self):
+        short = "\u0645\u0646"
+        units = [WORLD, WORLD, short]
+        size = next(s for s in range(100, 400) if overlay.line_width(units, s) > overlay.LINE_WIDTH)
+        self.assertLessEqual(overlay.line_width(units[:2], size), overlay.LINE_WIDTH)
+        self.assertEqual(overlay.set_lines(units, size), [[WORLD], [WORLD, short]])
+
+    def test_a_word_wider_than_the_line_has_no_lines(self):
+        self.assertIsNone(overlay.set_lines([HELLO, WORLD * 6], SIZE))
+        self.assertFalse(overlay.fits_a_page([HELLO, WORLD * 6], SIZE))
+
+    def test_a_page_with_too_many_words_does_not_fit(self):
+        self.assertFalse(overlay.fits_a_page([WORLD] * 30, SIZE))
+
+    def test_large_letters_stand_in_two_lines_at_most(self):
+        units = [HELLO, WORLD] * 2
+        while len(overlay.set_lines(units, overlay.LARGE)) < 3:
+            units.append(WORLD)
+        self.assertTrue(overlay.fits_a_page(units, overlay.LARGE))
+        self.assertFalse(overlay.fits_a_page(units, overlay.LARGE + overlay.SIZE_STEP))
+
+    def test_there_are_fewer_lines_above_a_translation(self):
+        units = [WORLD] * 10
+        self.assertTrue(overlay.fits_a_page(units, overlay.MIN_SIZE))
+        self.assertFalse(overlay.fits_a_page(units, overlay.MIN_SIZE, overlay.ROOM_ABOVE_TRANSLATION))
+
+    def test_short_phrases_get_the_largest_size(self):
+        self.assertEqual(overlay.choose_size([[HELLO, WORLD]]), overlay.MAX_SIZE)
+
+    def test_the_size_goes_down_until_the_longest_phrase_is_whole(self):
+        long = [HELLO, WORLD] * 5
+        size = overlay.choose_size([[HELLO, WORLD], long])
+        self.assertTrue(overlay.fits_a_page(long, size))
+        self.assertFalse(overlay.fits_a_page(long, size + overlay.SIZE_STEP))
+
+    def test_a_phrase_that_is_too_long_at_every_size_gets_the_fewest_pages(self):
+        endless = [WORLD] * 60
+        size = overlay.choose_size([[HELLO, WORLD], endless])
+        fewest = overlay._pages_needed(endless, overlay.MIN_SIZE, overlay.TEXT_HEIGHT)
+        self.assertGreater(fewest, 1)
+        self.assertEqual(overlay._pages_needed(endless, size, overlay.TEXT_HEIGHT), fewest)
+        self.assertGreater(overlay._pages_needed(endless, size + overlay.SIZE_STEP, overlay.TEXT_HEIGHT), fewest)
+
+
+class PlacingTests(unittest.TestCase):
+    def test_a_tall_sign_moves_the_lines_apart(self):
+        plain = overlay.line_pitch([[[WORLD], [HELLO]]], SIZE)
+        self.assertGreater(overlay.line_pitch([[[WORLD], [TALL]]], SIZE), plain)
+
+    def test_the_tallest_line_of_a_video_sets_the_spacing_of_every_page(self):
+        plain, tall = [[WORLD], [HELLO]], [[WORLD], [TALL]]
+        self.assertEqual(overlay.line_pitch([plain, tall], SIZE), overlay.line_pitch([tall], SIZE))
+
+    def test_no_line_touches_the_next(self):
+        lines = [["\u062d\u062c\u0650"], [TALL], ["\u0639\u0650"], [TALL]]
+        marks = _marks(lines, pitch=overlay.line_pitch([lines], SIZE))
+        for upper, lower in zip(marks, marks[1:]):
+            self.assertLess(upper.y + upper.mask.height, lower.y + 2)
+
+    def test_the_fullest_page_stays_inside_the_safe_area(self):
+        middle = overlay.SAFE_TOP + overlay.TEXT_HEIGHT / 2
+        for size in (overlay.MIN_SIZE, overlay.LARGE, overlay.MAX_SIZE):
+            with self.subTest(size=size):
+                lines = [[TALL]] * overlay._most_lines(size, overlay.TEXT_HEIGHT)
+                pitch = overlay.line_pitch([lines], size)
+                self.assertLessEqual(pitch, overlay.LINE_PITCH * size)
+                self.assertLessEqual(overlay.ayah_height([lines], size, pitch), overlay.TEXT_HEIGHT)
+                marks = overlay.ayah_marks(lines, [0] * len(lines), size, pitch, middle)
+                left, top, right, bottom = _ink(marks).getbbox()
+                self.assertGreaterEqual(top, overlay.SAFE_TOP)
+                self.assertLessEqual(bottom, overlay.TEXT_BOTTOM)
+                self.assertGreater(left, 0)
+                self.assertLess(right, overlay.WIDTH)
+
+    def test_the_lines_are_centred(self):
+        left, _, right, _ = _ink(_marks([[HELLO, WORLD]])).getbbox()
+        self.assertAlmostEqual((left + right) / 2, overlay.WIDTH / 2, delta=12)
+
+    def test_the_last_line_stands_under_the_text_and_above_the_buttons(self):
+        left, top, right, bottom = _ink(overlay.last_line_marks(FOOTER)).getbbox()
+        self.assertGreater(top, overlay.TEXT_BOTTOM)
+        self.assertLessEqual(bottom, overlay.SAFE_BOTTOM)
+        self.assertAlmostEqual((left + right) / 2, overlay.WIDTH / 2, delta=6)
+
+    def test_the_last_line_names_the_translation_when_there_is_one(self):
+        with mock.patch.object(overlay, "_mark", wraps=overlay._mark) as draw:
+            overlay.last_line_marks(FOOTER, "Sample Edition")
+        self.assertEqual([call.args[0] for call in draw.call_args_list],
+                         ["Sample Surah 1:1, Sample Edition", PHRASE])
+
+    def test_a_last_line_that_is_too_long_is_refused(self):
+        with self.assertRaises(ValueError):
+            overlay.last_line_marks(FOOTER, "A Name That Goes On For Much Longer Than The Line")
 
 
 class TranslationFitTests(unittest.TestCase):
@@ -75,11 +232,12 @@ class TranslationFitTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
 
     def test_long_text_shrinks_until_it_fits_one_page(self):
-        text = " ".join(["word"] * 60)
-        size, pages = overlay.fit_translation_pages(text, 400)
+        text = " ".join(["word"] * 50)
+        size, pages = overlay.fit_translation_pages(text, 300)
         self.assertLess(size, overlay.TRANSLATION_SIZE)
         self.assertGreaterEqual(size, overlay.TRANSLATION_FLOOR)
-        self.assertLessEqual(len(pages[0]) * overlay._latin_pitch(size), 400)
+        self.assertEqual(len(pages), 1)
+        self.assertLessEqual(overlay.translation_height(len(pages[0]), size), 300)
 
     def test_text_too_long_for_the_floor_is_paginated_without_losing_words(self):
         text = " ".join(["word"] * 400)
@@ -87,161 +245,132 @@ class TranslationFitTests(unittest.TestCase):
         self.assertEqual(size, overlay.TRANSLATION_FLOOR)
         self.assertGreater(len(pages), 1)
         for page in pages:
-            self.assertLessEqual(len(page) * overlay._latin_pitch(size), 300)
+            self.assertLessEqual(overlay.translation_height(len(page), size), 300)
         self.assertEqual(" ".join(" ".join(page) for page in pages), text)
+
+    def test_the_parts_of_a_long_text_are_about_the_same_length(self):
+        for words in (100, 155):
+            _, pages = overlay.fit_translation_pages(" ".join(["word"] * words), 300)
+            lengths = [len(page) for page in pages]
+            self.assertLessEqual(max(lengths) - min(lengths), 1)
+
+    def test_no_word_is_left_alone_on_the_last_line(self):
+        lines = overlay.wrap_translation(" ".join(["word"] * 19), overlay.TRANSLATION_SIZE)
+        self.assertGreater(len(lines), 1)
+        self.assertGreater(len(lines[-1].split()), 1)
 
 
 class DrawableTests(unittest.TestCase):
-    def test_characters_the_font_draws_as_nothing_are_refused(self):
-        for char in ("\u02bf", "\ufdfa"):
+    def test_characters_the_font_has_no_letter_for_are_refused(self):
+        for char in ("\ufdfa", "\u3042"):
             with self.subTest(char=char):
                 with self.assertRaises(RuntimeError) as ctx:
                     overlay.fit_translation_pages(f"sample {char} text", 400)
                 self.assertIn(f"U+{ord(char):04X}", str(ctx.exception))
 
-    def test_letters_with_a_dot_below_are_composed_and_accepted(self):
-        text = "Sample \u1e25 \u1e24 \u1e63 \u1e6d \u1e0d \u1e93 text, [and] \u201cquoted\u201d - done."
-        size, pages = overlay.fit_translation_pages(text, 400)
+    def test_the_signs_of_a_transliteration_are_accepted(self):
+        text = "Sample \u02bf \u1e25 \u1e24 \u1e63 \u1e6d \u1e0d \u1e93 text, [and] \u201cquoted\u201d - done."
+        _, pages = overlay.fit_translation_pages(text, 400)
         self.assertEqual(" ".join(" ".join(page) for page in pages), text)
 
     def test_spaces_and_format_characters_are_not_flagged(self):
         overlay.require_drawable("two  words\u00a0here\u200b\n")
 
 
-class InkTests(unittest.TestCase):
-    def test_a_line_without_tall_marks_keeps_the_standard_extent(self):
-        self.assertEqual(overlay.measure_ink([PHRASE]), overlay.default_ink())
+class ScreenTests(unittest.TestCase):
+    """Two pages of two words. The words are recited at 1, 2, 5 and 6 seconds, and the page turns at 4."""
 
-    def test_a_pause_sign_raises_the_extent_above_the_standard(self):
-        self.assertGreater(overlay.measure_ink([TALL]).up, overlay.default_ink().up)
+    def setUp(self):
+        def page(turn, starts):
+            return overlay.Page(turn, overlay.ayah_marks([[HELLO, WORLD]], starts, SIZE, 300, 800))
+        self.tracks = [[page(-inf, [1, 2]), page(4, [5, 6])],
+                       [overlay.Page(-inf, overlay.last_line_marks(FOOTER))]]
 
-    def test_the_tallest_line_of_a_video_sets_the_extent(self):
-        self.assertEqual(overlay.measure_ink([PHRASE, TALL]), overlay.measure_ink([TALL]))
+    def _words(self, t):
+        return overlay._state(self.tracks, t)[0]
 
-    def test_a_taller_extent_makes_a_taller_panel_and_leaves_less_for_the_translation(self):
-        ink = overlay.measure_ink([TALL])
-        self.assertGreater(overlay.arabic_panel_height(1, ink), overlay.arabic_panel_height(1))
-        self.assertLess(overlay.translation_text_budget(1, ink), overlay.translation_text_budget(1))
+    def test_the_first_page_is_there_from_the_first_frame_and_waits(self):
+        waiting = round(255 * overlay.WAITING)
+        self.assertLess(overlay.WAITING, 0.5)
+        self.assertEqual(self._words(0), (0, (waiting, waiting)))
 
-    def test_a_default_frame_carries_the_default_extent(self):
-        self.assertEqual(overlay.make_frame(1).ink, overlay.default_ink())
+    def test_a_word_is_white_once_it_is_recited_and_stays_white(self):
+        waiting = round(255 * overlay.WAITING)
+        self.assertEqual(self._words(1 + overlay.RISE_S), (0, (255, waiting)))
+        self.assertEqual(self._words(2 + overlay.RISE_S), (0, (255, 255)))
+        self.assertEqual(self._words(3.8), (0, (255, 255)))
 
+    def test_a_word_only_gets_brighter(self):
+        strengths = [self._words(1 + i * overlay.RISE_S / 10)[1][0] for i in range(11)]
+        self.assertEqual(strengths, sorted(strengths))
 
-class FrameGeometryTests(unittest.TestCase):
-    def test_daily_frame_sits_inside_the_safe_band(self):
-        frame = overlay.make_frame(3)
-        _, y0, _, y1 = frame.arabic_box
-        self.assertGreaterEqual(y0, overlay.SAFE_TOP)
-        self.assertLessEqual(y1, overlay.SAFE_BOTTOM)
-        self.assertIsNone(frame.trans_box)
+    def test_a_page_is_gone_when_the_next_one_comes_on(self):
+        self.assertEqual(self._words(4 - 1e-9), (0, (0, 0)))
+        self.assertEqual(self._words(4), (1, (0, 0)))
+        self.assertGreater(self._words(4 - overlay.FADE_OUT_S / 2)[1][0], 0)
+        self.assertGreater(self._words(4 + overlay.FADE_IN_S / 2)[1][0], 0)
 
-    def test_reel_frame_stacks_both_panels_inside_the_safe_band(self):
-        budget = overlay.translation_text_budget(3)
-        size, pages = overlay.fit_translation_pages(" ".join(["word"] * 80), budget)
-        height = overlay.translation_panel_height(len(pages[0]), size)
-        frame = overlay.make_frame(3, height)
-        self.assertGreaterEqual(frame.arabic_box[1], overlay.SAFE_TOP)
-        self.assertLessEqual(frame.trans_box[3], overlay.SAFE_BOTTOM)
-        self.assertEqual(frame.trans_box[1] - frame.arabic_box[3], overlay.PANEL_GAP)
+    def test_the_last_page_stays_until_the_end(self):
+        self.assertEqual(self._words(60), (1, (255, 255)))
 
-    def test_panels_that_cannot_fit_are_refused(self):
-        with self.assertRaises(ValueError):
-            overlay.make_frame(4, 1200)
+    def test_the_last_line_never_changes(self):
+        for t in (0, 1.1, 4, 5, 60):
+            self.assertEqual(overlay._state(self.tracks, t)[1], (0, (255, 255)))
 
+    def test_nothing_moves_when_a_word_lights_up(self):
+        before, after = (overlay.text_frame(self.tracks[:1], t).point(lambda v: 255 if v > 60 else 0) for t in (0, 3))
+        # the soft edge of a letter crosses the limit a little earlier once it's brighter
+        for a, b in zip(before.getbbox(), after.getbbox()):
+            self.assertAlmostEqual(a, b, delta=1)
 
-class RenderTests(unittest.TestCase):
-    def _render(self, with_translation):
-        lines = overlay.wrap_arabic(" ".join([PHRASE] * 3))
-        count = len(lines)
-        if with_translation:
-            budget = overlay.translation_text_budget(count)
-            size, pages = overlay.fit_translation_pages("A sample translation line.", budget)
-            frame = overlay.make_frame(count, overlay.translation_panel_height(len(pages[0]), size))
-            translation = (pages[0], size, "Translation: Sample Edition")
-        else:
-            frame, translation = overlay.make_frame(count), None
-        with tempfile.TemporaryDirectory() as tmp:
-            dest = os.path.join(tmp, "ov.png")
-            overlay.render_overlay(dest, frame, count, lines, FOOTER, translation=translation)
-            img = Image.open(dest).convert("RGBA")
-            img.load()
-        return frame, img
+    def test_there_is_one_full_picture_for_every_frame(self):
+        frames = list(overlay.text_frames(self.tracks, 0.5, 0.0))
+        self.assertEqual(len(frames), 15)
+        self.assertEqual({len(frame) for frame in frames}, {overlay.WIDTH * overlay.HEIGHT})
 
-    def test_overlay_is_a_transparent_full_frame_png(self):
-        _, img = self._render(False)
-        self.assertEqual(img.size, (overlay.WIDTH, overlay.HEIGHT))
-        self.assertEqual(img.getpixel((0, 0))[3], 0)
-
-    def test_ink_stays_inside_the_safe_band_and_the_panel_columns(self):
-        for with_translation in (False, True):
-            frame, img = self._render(with_translation)
-            left, top, right, bottom = img.getchannel("A").getbbox()
-            self.assertGreaterEqual(top, overlay.SAFE_TOP)
-            self.assertLessEqual(bottom, overlay.SAFE_BOTTOM)
-            self.assertEqual((left, right), (overlay.PANEL_X0, overlay.PANEL_X1))
-
-    def _ivory_rows(self, frame, img, first, last):
-        y0 = frame.arabic_box[1]
-        cx = (frame.arabic_box[0] + frame.arabic_box[2]) // 2
-        rows = []
-        for y in range(y0 + first, y0 + last):
-            for x in range(cx - 300, cx + 300):
-                r, g, b, a = img.getpixel((x, y))
-                if a == 255 and min(r, g, b) > 190:
-                    rows.append(y - y0)
-                    break
-        return rows
-
-    def _render_tall(self, ink):
-        frame = overlay.make_frame(1, ink=ink)
-        with tempfile.TemporaryDirectory() as tmp:
-            dest = os.path.join(tmp, "ov.png")
-            overlay.render_overlay(dest, frame, 1, [TALL], FOOTER)
-            img = Image.open(dest).convert("RGBA")
-            img.load()
-        return frame, img
-
-    def test_a_pause_sign_stays_out_of_the_ornament_row(self):
-        frame, img = self._render_tall(overlay.measure_ink([TALL]))
-        self.assertEqual(self._ivory_rows(frame, img, 8, overlay._ARABIC_PAD_TOP), [])
-
-    def test_the_standard_extent_would_let_the_pause_sign_reach_the_ornament(self):
-        frame, img = self._render_tall(None)
-        self.assertNotEqual(self._ivory_rows(frame, img, 8, overlay._ARABIC_PAD_TOP), [])
-
-    def test_panel_body_is_the_navy_fill_at_the_set_opacity(self):
-        frame, img = self._render(False)
-        x0, y0, _, _ = frame.arabic_box
-        self.assertEqual(img.getpixel((x0 + 20, y0 + 20)), overlay.NAVY + (overlay.PANEL_ALPHA,))
-
-
-def _linear(channel):
-    c = channel / 255
-    return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def _luminance(rgb):
-    r, g, b = (_linear(c) for c in rgb)
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    def test_frames_start_before_the_recitation_by_the_delay(self):
+        first = next(overlay.text_frames(self.tracks, 0.1, -1.5))
+        self.assertEqual(first, overlay.text_frame(self.tracks, 1.5).tobytes())
 
 
 def _contrast(a, b):
-    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    """Contrast between two grey values from 0 to 255."""
+    hi, lo = sorted((overlay._luminance(a / 255), overlay._luminance(b / 255)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)
 
 
-class ContrastTests(unittest.TestCase):
-    """Worst case is pure white footage behind the panel."""
+class DarknessTests(unittest.TestCase):
+    SPOTS = (overlay.WIDTH // overlay.SPOT, overlay.HEIGHT // overlay.SPOT)
 
     def setUp(self):
-        a = overlay.PANEL_ALPHA / 255
-        self.panel_over_white = tuple(round(n * a + 255 * (1 - a)) for n in overlay.NAVY)
+        self.tracks = [[overlay.Page(-inf, _marks([[HELLO, WORLD]]))]]
 
-    def test_ivory_text_meets_aaa_on_the_panel(self):
-        self.assertGreaterEqual(_contrast(overlay.IVORY, self.panel_over_white), 7.0)
+    def _darkness(self, grey):
+        return overlay.darkness(Image.new("RGB", self.SPOTS, (grey,) * 3), self.tracks)
 
-    def test_gold_rules_meet_the_non_text_minimum_on_the_panel(self):
-        self.assertGreaterEqual(_contrast(overlay.GOLD, self.panel_over_white), 3.0)
+    def test_white_letters_reach_the_contrast_on_any_footage(self):
+        for grey in (255, 200, 140):
+            with self.subTest(grey=grey):
+                behind = grey * (1 - self._darkness(grey))
+                self.assertGreaterEqual(_contrast(255, behind), overlay.CONTRAST)
+                self.assertLess(_contrast(255, behind), overlay.CONTRAST * 1.1)
+
+    def test_dark_footage_is_left_as_it_is(self):
+        self.assertEqual(self._darkness(60), 0)
+
+    def test_only_what_is_behind_the_letters_counts(self):
+        footage = Image.new("RGB", self.SPOTS, (40, 40, 40))
+        footage.paste((255, 255, 255), (0, 0, self.SPOTS[0], 40))  # a bright sky above them
+        self.assertEqual(overlay.darkness(footage, self.tracks), 0)
+        mark = self.tracks[0][0].marks[0]
+        footage.putpixel((mark.x // overlay.SPOT + 1, mark.y // overlay.SPOT + 1), (255, 255, 255))
+        self.assertEqual(overlay.darkness(footage, self.tracks), self._darkness(255))
+
+    def test_a_waiting_word_can_be_read_and_told_from_a_recited_one(self):
+        behind = 255 * (1 - self._darkness(255))
+        waiting = 255 * overlay.WAITING + behind * (1 - overlay.WAITING)
+        self.assertGreater(_contrast(waiting, behind), 2.5)
+        self.assertGreater(_contrast(255, waiting), 2.5)
 
 
 if __name__ == "__main__":
