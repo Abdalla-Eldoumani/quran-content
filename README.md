@@ -1,6 +1,6 @@
 # Quran Verse Videos
 
-Renders vertical videos (1080x1920) of Quran passages: the Arabic text over scenic footage, timed to a recitation of the same passage. It can also post one a day to Instagram, Facebook, and YouTube from GitHub Actions. That schedule is off right now. The first 23 went up on YouTube on March 9, 2026.
+Renders vertical videos (1080x1920) of Quran passages: the Arabic text over scenic footage, timed to a recitation of the same passage. It can also post one a day to Instagram, Facebook, and YouTube from GitHub Actions. I keep that switched off. Of the first 23, which went up on YouTube on March 9, 2026, 20 are still there.
 
 <p>
 <img src="docs/94-5.jpg" width="270" alt="A frame with ayah 94:5 in Arabic on a navy panel with a gold border, over hills at dawn">
