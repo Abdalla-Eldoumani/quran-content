@@ -1,14 +1,20 @@
-"""Tests for the video pipeline with every network, Whisper and ffmpeg boundary mocked.
+"""Tests for the video pipeline with every network and Whisper call mocked.
 
-Text fixtures are placeholder tokens and neutral phrases written as escapes; no
-religious text appears in this file.
+FFmpeg is mocked too, except where a test is about what it draws. Text fixtures
+are placeholder tokens and neutral phrases; no religious text appears in this file.
 """
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from math import inf
 from unittest import mock
+
+from PIL import Image
 
 import generate_videos as gv
 
@@ -42,13 +48,13 @@ class _Response:
 
 
 class FetchAyahTextsTests(unittest.TestCase):
-    VERSES = [{"verse_key": "5:1", "text_uthmani": " aa bb cc "},
-              {"verse_key": "5:2", "text_uthmani": "dd ee"},
-              {"verse_key": "5:3", "text_uthmani": "ff"}]
+    VERSES = [{"verse_key": "5:1", "text_qpc_hafs": " aa bb cc\u00a01 "},
+              {"verse_key": "5:2", "text_qpc_hafs": "dd ee\u00a02"},
+              {"verse_key": "5:3", "text_qpc_hafs": "ff\u00a03"}]
     CHAPTER = {"chapter": {"name_simple": "Sample", "name_arabic": "عينة"}}
 
     def _fetch(self, surah, start, end, verses=None):
-        payloads = {"quran/verses/uthmani": {"verses": self.VERSES if verses is None else verses},
+        payloads = {"quran/verses/qpc_hafs": {"verses": self.VERSES if verses is None else verses},
                     f"chapters/{surah}": self.CHAPTER}
         calls = []
 
@@ -61,12 +67,12 @@ class FetchAyahTextsTests(unittest.TestCase):
 
     def test_returns_the_requested_ayahs_in_order_with_outer_whitespace_trimmed(self):
         (texts, name, name_ar), _ = self._fetch(5, 1, 2)
-        self.assertEqual(texts, ["aa bb cc", "dd ee"])
+        self.assertEqual(texts, ["aa bb cc\u00a01", "dd ee\u00a02"])
         self.assertEqual((name, name_ar), ("Sample", "عينة"))
 
     def test_ayah_one_is_kept_whole_because_the_source_adds_no_basmala(self):
         (texts, _, _), _ = self._fetch(5, 1, 1)
-        self.assertEqual(texts, ["aa bb cc"])
+        self.assertEqual(texts, ["aa bb cc\u00a01"])
 
     def test_a_chapter_costs_two_requests_however_long_the_range(self):
         _, calls = self._fetch(5, 1, 3)
@@ -78,7 +84,7 @@ class FetchAyahTextsTests(unittest.TestCase):
             self._fetch(5, 1, 4)
 
     def test_a_blank_ayah_aborts_the_reel(self):
-        blank = [{"verse_key": "5:1", "text_uthmani": "  "}]
+        blank = [{"verse_key": "5:1", "text_qpc_hafs": "  "}]
         with self.assertRaisesRegex(RuntimeError, "no Arabic text"):
             self._fetch(5, 1, 1, verses=blank)
 
@@ -182,14 +188,6 @@ class WhisperTests(unittest.TestCase):
 
 
 class ChunkingTests(unittest.TestCase):
-    def test_chunks_keep_marks_with_their_word(self):
-        self.assertEqual(gv.split_into_chunks("a b c d e * f g h"), ["a b c d e *", "f g h"])
-
-    def test_a_last_chunk_of_one_or_two_words_joins_the_one_before(self):
-        self.assertEqual(gv.split_into_chunks("a b c d e f g h i j k l"), ["a b c d e", "f g h i j k l"])
-        self.assertEqual(gv.split_into_chunks("a b c d e f"), ["a b c d e f"])
-        self.assertEqual(gv.split_into_chunks("a b"), ["a b"])
-
     def test_chunk_to_segment_mapping_covers_every_segment_proportionally(self):
         ranges = gv._map_chunks_to_segments([5, 5], num_segments=8)
         self.assertEqual(ranges, [(0, 4), (4, 8)])
@@ -249,87 +247,308 @@ class AnchoredTimingTests(unittest.TestCase):
         self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0]))
 
 
-class ComposeTests(unittest.TestCase):
-    def _compose(self, timings, delay=0.5):
-        captured = []
-        with mock.patch.object(gv, "_run_ffmpeg", side_effect=captured.append):
-            gv.compose_video("bg.mp4", [f"ov{i}.png" for i in range(len(timings))], timings,
-                             "a.mp3", "out.mp4", 10.0, delay)
-        return captured[0]
+def _spoken(text, start=0.0, step=1.0, pauses=()):
+    """Words recited one after the other, with half a second of silence after those in pauses."""
+    words = []
+    for i, unit in enumerate(gv.overlay.word_units(text)):
+        words.append(gv.Word(unit, start, start + step))
+        start += step + (0.5 if i in pauses else 0)
+    return words
 
-    def test_an_overlay_turns_off_when_the_next_one_turns_on(self):
-        cmd = self._compose([(0.0, 5.0), (2.0, 6.0)])
-        graph = cmd[cmd.index("-filter_complex") + 1]
-        self.assertIn("gte(t,0.350)*lt(t,2.350)", graph)
-        self.assertIn("gte(t,2.350)*lt(t,6.500)", graph)
+
+def _pages(words, most=6):
+    """The pages of an ayah when at most that many words fit on one."""
+    return [" ".join(word.text for word in page) for page in gv.split_into_pages(words, lambda page: len(page) <= most)]
+
+
+class PageTests(unittest.TestCase):
+    SIGN = "\u06da"
+
+    def test_a_page_ends_where_the_text_has_a_pause_sign(self):
+        self.assertEqual(_pages(_spoken(f"a b c{self.SIGN} d e f")), [f"a b c{self.SIGN}", "d e f"])
+
+    def test_a_phrase_that_fits_stays_whole_wherever_the_reciter_breathes(self):
+        self.assertEqual(_pages(_spoken("a b c d e f", pauses=(1, 2))), ["a b c d e f"])
+
+    def test_a_page_keeps_a_sign_with_its_word(self):
+        self.assertEqual(_pages(_spoken(f"* a b{self.SIGN} * c d")), [f"* a b{self.SIGN} *", "c d"])
+
+    def test_a_phrase_that_is_over_too_quickly_shares_a_page(self):
+        text = f"a b c d{self.SIGN} e f"
+        self.assertEqual(_pages(_spoken(text, step=0.4)), [text])
+        self.assertEqual(_pages(_spoken(text, step=0.4), most=5), [f"a b c d{self.SIGN}", "e f"])
+        text = f"a{self.SIGN} b c d e f"
+        self.assertEqual(_pages(_spoken(text, step=0.4)), [text])
+
+    def test_a_phrase_that_is_too_long_is_cut_where_the_reciter_breathes(self):
+        self.assertEqual(_pages(_spoken("a b c d e f g h", pauses=(2,))), ["a b c", "d e f g h"])
+
+    def test_without_a_breath_the_pages_have_about_the_same_length(self):
+        text = " ".join([WORLD] * 16)
+        pages = _pages(_spoken(text))
+        self.assertEqual(" ".join(pages), text)
+        self.assertEqual(sorted(len(page.split()) for page in pages), [5, 5, 6])
+
+    def test_a_breath_does_not_leave_a_page_that_is_too_quick(self):
+        pages = _pages(_spoken(" ".join([WORLD] * 8), step=0.6, pauses=(1,)))
+        self.assertEqual([len(page.split()) for page in pages], [4, 4])
+
+    def test_words_that_need_each_other_are_not_parted(self):
+        little, exception = "من", "إلا"
+        for number, word in ((3, little), (4, exception)):
+            words = [WORLD] * 8
+            words[number] = word
+            with self.subTest(word=word):
+                first, second = _pages(_spoken(" ".join(words), pauses=(3,)))
+                self.assertFalse(first.endswith(little) or second.startswith(exception))
+
+    def test_a_word_that_is_too_wide_for_the_screen_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "too wide"):
+            _pages(_spoken("a b"), most=0)
+
+    def test_turns_follow_the_voice_and_the_first_page_is_always_there(self):
+        pages = [_spoken("a b", 0.2), _spoken("c d", 2.2)]
+        self.assertEqual(gv.page_turns(pages), [-inf, 2.2 - gv.ANTICIPATION_S])
+
+    def test_a_page_comes_on_early_while_the_reciter_breathes(self):
+        turn = gv.page_turns([_spoken("a b", 0), _spoken("c d", 4)])[1]
+        self.assertAlmostEqual(turn, 4 - gv.LOOK_AHEAD_S)
+        turn = gv.page_turns([_spoken("a b", 0), _spoken("c d", 2.4)])[1]
+        self.assertAlmostEqual(turn, 2 + gv.overlay.FADE_OUT_S)
+
+    def test_a_page_that_would_never_show_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no time"):
+            gv.page_turns([_spoken("a", 0), _spoken("b", 1, step=0), _spoken("c", 1)])
+
+
+class FootageTests(unittest.TestCase):
+    @staticmethod
+    def _clip(title, clip_id=1, duration=20):
+        return {"id": clip_id, "url": f"https://www.pexels.com/video/{title}-{clip_id}/", "duration": duration,
+                "user": {"name": "Sample"}, "video_files": [{"link": "https://example.test/v", "height": 1920}]}
+
+    def _fetch(self, *results):
+        response = mock.Mock(iter_content=lambda chunk_size: [b"clip"])
+        response.json.side_effect = [{"videos": videos} for videos in results]
+        with mock.patch.object(gv.requests, "get", return_value=response) as get, \
+                mock.patch.object(gv.time, "sleep"), mock.patch.dict(os.environ, {"PEXELS_API_KEY": "key"}), \
+                tempfile.TemporaryDirectory() as tmp:
+            credit = gv.fetch_background_video("sea", os.path.join(tmp, "bg.mp4"))
+        return credit, [call.kwargs["params"]["query"] for call in get.call_args_list if "params" in call.kwargs]
+
+    def test_a_clip_whose_title_names_something_unsuitable_is_passed_over(self):
+        clips = [self._clip(title, i) for i, title in enumerate(
+            ("woman-walking-on-the-beach", "a-horse-in-a-meadow", "church-by-a-lake", "hyperlapse-of-clouds",
+             "waves-on-a-shore", "old-cemetery-in-fog"))]
+        for _ in range(20):
+            credit, queries = self._fetch(clips)
+            self.assertEqual(credit["id"], 4)
+            self.assertEqual(queries, ["sea"])
+
+    def test_a_word_only_counts_as_a_whole(self):
+        # "human", "crossing" and "brandy" hold a word from the list without being it
+        self.assertTrue(gv._is_suitable(self._clip("superhuman-crossing-brandywine")))
+
+    def test_the_other_search_is_used_when_nothing_suitable_is_left(self):
+        credit, queries = self._fetch([self._clip("man-on-a-cliff")], [self._clip("sea-from-above", 7)])
+        self.assertEqual(credit["id"], 7)
+        self.assertEqual(queries, ["sea", gv.FALLBACK_SCENERY])
+
+    def test_no_suitable_clip_at_all_is_an_error(self):
+        with self.assertRaisesRegex(RuntimeError, "No background videos"):
+            self._fetch([self._clip("two-people")], [self._clip("a-dog")])
+
+    def test_the_searches_themselves_name_nothing_unsuitable_but_fish(self):
+        words = {word for verse in gv.load_verses() for word in verse["scenery_query"].split()}
+        self.assertEqual(words & gv.UNSUITABLE, {"fish"})
+
+
+class FfmpegTests(unittest.TestCase):
+    def test_the_frames_are_written_to_its_standard_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out")
+            script = "import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read())"
+            gv._run_ffmpeg([sys.executable, "-c", script, dest], [b"one", b"two"])
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"onetwo")
+
+    def test_it_may_stop_reading_once_it_has_enough(self):
+        gv._run_ffmpeg([sys.executable, "-c", "pass"], (b"x" * 100_000 for _ in range(50)))
+
+    def test_a_failure_is_raised_even_in_the_middle_of_the_frames(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            gv._run_ffmpeg([sys.executable, "-c", "raise SystemExit(3)"], (b"x" * 100_000 for _ in range(50)))
+
+    def test_it_is_stopped_when_a_frame_cannot_be_drawn(self):
+        def frames():
+            yield b"one"
+            raise RuntimeError("no frame")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out")
+            script = "import sys, time; sys.stdin.buffer.read(); time.sleep(0.5); open(sys.argv[1], 'w')"
+            with self.assertRaisesRegex(RuntimeError, "no frame"):
+                gv._run_ffmpeg([sys.executable, "-c", script, dest], frames())
+            self.assertFalse(os.path.exists(dest))
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
+class DrawnByFfmpegTests(unittest.TestCase):
+    """One short video from a flat clip and silence, made for real."""
+
+    SAND = (230, 150, 90)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        clip, audio, video = (os.path.join(cls.tmp.name, name) for name in ("bg.mp4", "a.wav", "out.mp4"))
+        colour = "0x{:02x}{:02x}{:02x}".format(*cls.SAND)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={colour}:s=540x960:d=0.4",
+                        "-f", "lavfi", "-i", "anullsrc=d=0.4", "-map", "0:v", "-pix_fmt", "yuv420p", clip,
+                        "-map", "1:a", audio], check=True)
+        ayahs = [_spoken(PHRASE, 0.0, 0.01)]
+        cls.tracks = gv.build_screen(ayahs, 0.4, gv.overlay.Footer(PHRASE, "Sample", "5:1"))
+        cls.spots = gv.brightest_spots(clip, 0.4)
+        cls.dark = gv.overlay.darkness(cls.spots, cls.tracks)
+        gv.compose_video(clip, cls.tracks, audio, video, 0.4, 0.0)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-sseof", "-0.05", "-i", video, "-frames:v", "1",
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+        cls.frame = Image.frombytes("RGB", (gv.overlay.WIDTH, gv.overlay.HEIGHT), raw)
+        gv.verify_video_has_audio(video)
+
+    def _near(self, got, want, delta=6):
+        for a, b in zip(got, want):
+            self.assertAlmostEqual(a, b, delta=delta)
+
+    def test_the_clip_is_measured_as_it_is(self):
+        self._near(self.spots.getpixel((60, 100)), self.SAND)
+
+    def test_the_land_gets_darker_and_keeps_its_colour(self):
+        self.assertGreater(self.dark, 0.1)
+        self._near(self.frame.getpixel((540, 100)), [channel * (1 - self.dark) for channel in self.SAND])
+
+    def test_a_recited_word_is_white_where_its_letters_are(self):
+        mark = self.tracks[0][0].marks[0]
+        x, y = next((x, y) for y in range(mark.mask.height) for x in range(mark.mask.width)
+                    if mark.mask.crop((x - 4, y - 4, x + 5, y + 5)).getextrema()[0] == 255)
+        self._near(self.frame.getpixel((mark.x + x, mark.y + y)), (255, 255, 255), delta=15)
+
+
+class ComposeTests(unittest.TestCase):
+    def _compose(self, seconds=1.0, delay=0.5, brightest=255):
+        tracks = gv.build_screen([_spoken(PHRASE)], 2.0, gv.overlay.Footer(PHRASE, "Sample", "5:1"))
+        spots = Image.new("RGB", (135, 240), (brightest,) * 3)
+        with mock.patch.object(gv, "_run_ffmpeg") as run, \
+                mock.patch.object(gv, "brightest_spots", return_value=spots):
+            gv.compose_video("bg.mp4", tracks, "a.mp3", "out.mp4", seconds, delay)
+        cmd, frames = run.call_args.args
+        return cmd, cmd[cmd.index("-filter_complex") + 1], list(frames)
 
     def test_encode_settings_follow_the_reels_spec(self):
-        cmd = self._compose([(0.0, 1.0)])
+        cmd, graph, _ = self._compose()
         self.assertIn("+faststart", cmd)
         self.assertEqual(cmd[cmd.index("-b:a") + 1], "128k")
-        self.assertIn("fps=30", cmd[cmd.index("-filter_complex") + 1])
+        self.assertIn("fps=30", graph)
 
-    def test_an_overlay_that_would_never_show_is_an_error(self):
-        with self.assertRaisesRegex(ValueError, "no time"):
-            self._compose([(2.0, 1.0)])
+    def test_ffmpeg_gets_one_picture_of_the_text_for_every_frame(self):
+        cmd, _, frames = self._compose(seconds=0.5)
+        self.assertEqual(cmd[cmd.index("-framerate") + 1], "30")
+        self.assertEqual(cmd[cmd.index("-video_size") + 1], "1080x1920")
+        self.assertEqual([len(frame) for frame in frames], [1080 * 1920] * 15)
+
+    def test_the_layer_of_black_is_as_strong_as_the_clip_needs(self):
+        self.assertIn(gv.darken_filter(0.66), self._compose(brightest=255)[1])
+        self.assertIn(gv.darken_filter(0), self._compose(brightest=30)[1])
+
+    def test_the_sound_waits_as_long_as_the_text(self):
+        self.assertIn("adelay=500|500", self._compose(delay=0.5)[1])
 
 
-class BuildOverlaysTests(unittest.TestCase):
+class BuildScreenTests(unittest.TestCase):
     FOOTER = gv.overlay.Footer(PHRASE, "Sample Surah", "5:10-11")
 
-    def test_daily_overlays_follow_the_chunk_timings(self):
-        timings = [(0.2, 2.0), (2.2, 4.0)]
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, out = gv.build_overlays([PHRASE, PHRASE], timings, 4.0, self.FOOTER, tmp)
-            self.assertEqual(out, timings)
-            self.assertTrue(all(os.path.getsize(p) > 0 for p in paths))
+    def _build(self, ayahs, translation=None):
+        with mock.patch.object(gv.overlay, "ayah_marks", wraps=gv.overlay.ayah_marks) as draw:
+            tracks = gv.build_screen(ayahs, 10.0, self.FOOTER, translation)
+        return tracks, [call.args for call in draw.call_args_list]
 
-    def test_the_panel_is_sized_for_the_tallest_line_of_the_whole_video(self):
-        tall = f"{HELLO} \u06d6 {WORLD}"
-        timings = [(0.2, 2.0), (2.2, 4.0)]
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(gv.overlay, "make_frame", wraps=gv.overlay.make_frame) as make_frame:
-            gv.build_overlays([PHRASE, tall], timings, 4.0, self.FOOTER, tmp)
-        self.assertEqual(make_frame.call_args.kwargs["ink"], gv.overlay.measure_ink([tall]))
+    def test_a_word_starts_to_light_up_just_before_it_is_recited(self):
+        tracks, _ = self._build([_spoken(PHRASE, 1.0)])
+        self.assertEqual([mark.start for mark in tracks[0][0].marks],
+                         [1.0 - gv.ANTICIPATION_S, 2.0 - gv.ANTICIPATION_S])
 
-    def test_translation_switches_exactly_on_the_ayah_boundary(self):
-        timings = [(0.1, 2.0), (2.2, 4.5)]
-        translation = ([2.0, 3.0], 10, {10: "One short line.", 11: "Another short line."}, "Sample Edition")
-        with tempfile.TemporaryDirectory() as tmp:
-            paths, out = gv.build_overlays([PHRASE, PHRASE], timings, 5.0, self.FOOTER, tmp,
-                                           translation=translation)
-            self.assertEqual(len(paths), len(out))
-        self.assertEqual(out[0][0], 0.1)
-        self.assertEqual(out[-1][1], 5.0)
-        for (start, end), (next_start, _) in zip(out, out[1:]):
-            self.assertLess(start, end)
-            self.assertLessEqual(end, next_start)
-        self.assertIn((2.0, 2.2), out)
+    def test_a_page_never_joins_two_ayahs(self):
+        tracks, drawn = self._build([_spoken("aa bb", 0), _spoken("cc dd", 2)])
+        self.assertEqual([[unit for line in args[0] for unit in line] for args in drawn], [["aa", "bb"], ["cc", "dd"]])
+        self.assertEqual([page.turn for page in tracks[0]], [-inf, 2 - gv.ANTICIPATION_S])
+
+    def test_every_page_has_the_size_the_spacing_and_the_middle_of_the_video(self):
+        tall = f"{HELLO}\u06d6 {' '.join([WORLD] * 5)}"
+        _, drawn = self._build([_spoken(PHRASE, 0), _spoken(tall, 3)])
+        self.assertGreater(len(drawn), 1)
+        self.assertEqual(len({args[2:] for args in drawn}), 1)
+
+    def test_the_translation_turns_with_the_ayah(self):
+        ayahs = [_spoken("aa bb", 0), _spoken("cc dd", 4)]
+        (ayah_track, translation_track, last_line), _ = self._build(
+            ayahs, (["One short line.", "Another short line."], "Sample Edition"))
+        self.assertEqual([page.turn for page in translation_track], [page.turn for page in ayah_track])
+        self.assertEqual(len(last_line), 1)
+
+    def test_a_long_translation_is_shown_in_equal_parts_while_its_ayah_is_recited(self):
+        ayahs = [_spoken("aa bb", 0), _spoken("cc dd", 6)]
+        (ayah_track, translation_track, _), _ = self._build(
+            ayahs, ([" ".join(["word"] * 200), "Another short line."], "Sample Edition"))
+        turns = [page.turn for page in translation_track]
+        self.assertGreater(len(turns), 2)
+        self.assertEqual(turns[-1], ayah_track[1].turn)
+        parts = [0.0, *turns[1:]]
+        for a, b, c in zip(parts, parts[1:], parts[2:]):
+            self.assertAlmostEqual(b - a, c - b)
+
+    def test_the_translation_stands_between_the_ayah_and_the_last_line(self):
+        tracks, _ = self._build([_spoken(" ".join([WORLD] * 6))], ([" ".join(["word"] * 60)], "Sample Edition"))
+        ayah, translation, last = ([m for page in track for m in page.marks] for track in tracks)
+        self.assertLess(max(m.y + m.mask.height for m in ayah), min(m.y for m in translation))
+        self.assertLess(max(m.y + m.mask.height for m in translation), min(m.y for m in last))
+        self.assertGreaterEqual(min(m.y for m in ayah), gv.overlay.SAFE_TOP)
 
 
 class ProcessVerseTests(unittest.TestCase):
-    def _run(self, out_dir, number, whisper=None, ayah_texts=None, durations=None, **kwargs):
+    def _run(self, out_dir, number, whisper=None, ayah_texts=None, durations=None, clip=600.0, **kwargs):
         def fake_audio(surah, start, end, reciter, dest):
             with open(dest, "wb") as f:
                 f.write(b"audio")
             return durations or [4.0], gv.FALLBACK_RECITER
 
-        compose = mock.Mock(side_effect=lambda *a, **k: open(a[4], "wb").close())
+        def clip_length(path):
+            return clip if path.endswith("bg.mp4") else sum(durations or [4.0])
+
+        compose = mock.Mock(side_effect=lambda bg, tracks, audio, output, *_: open(output, "wb").close())
         background = mock.Mock(return_value={"id": 7, "url": "https://example.test/7", "photographer": "Sample"})
         patches = mock.patch.multiple(
             gv,
             fetch_ayah_texts=mock.Mock(return_value=(ayah_texts or [" ".join([PHRASE] * 3)],
                                                      "Sample Surah", PHRASE)),
             fetch_audio_with_fallback=fake_audio,
-            get_audio_duration=mock.Mock(return_value=sum(durations or [4.0])),
+            get_duration=clip_length,
             transcribe_word_timestamps=whisper or mock.Mock(return_value=([(0.2, 0.5)] * 6, 0.2)),
             fetch_background_video=background,
+            loop_softly=mock.DEFAULT,
             compose_video=compose,
             verify_video_has_audio=mock.Mock(),
         )
-        with patches, mock.patch.object(gv.time, "sleep"):
+        with patches as patched, mock.patch.object(gv.time, "sleep"):
             path = gv.process_verse(VERSE, number, 1282, output_dir=out_dir, **kwargs)
+        self.loop = patched["loop_softly"]
         return path, compose, background
+
+    @staticmethod
+    def _pages(compose):
+        """When every page comes on and when its words are recited, from what goes into the video."""
+        return [(page.turn, [round(mark.start + gv.ANTICIPATION_S, 3) for mark in page.marks])
+                for page in compose.call_args.args[1][0]]
 
     def test_names_the_file_by_position_and_records_what_it_contains(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -344,20 +563,24 @@ class ProcessVerseTests(unittest.TestCase):
         self.assertEqual(record["background"]["id"], 7)
         self.assertAlmostEqual(compose.call_args.args[-1], 0.25)
 
-    def test_chunks_are_timed_inside_the_ayah_being_recited(self):
+    def test_words_are_timed_inside_the_ayah_being_recited(self):
         words = [(0.1, 0.9), (1.0, 1.8), (2.0, 2.8), (3.0, 3.8), (6.0, 7.8)]
         with tempfile.TemporaryDirectory() as tmp:
             _, compose, _ = self._run(
                 tmp, 1, whisper=mock.Mock(return_value=(words, 0.1)),
                 ayah_texts=["aa bb cc dd", "ee ff gg hh"], durations=[4.0, 4.0])
-        timings = compose.call_args.args[2]
-        self.assertEqual(timings[1][0], 6.0)
+        first, second = self._pages(compose)
+        self.assertEqual(first[1], [0.1, 1.0, 2.0, 3.0])
+        self.assertEqual(second[1][0], 6.0)
+        self.assertLess(second[0], 6.0)
 
-    def test_a_chunk_never_joins_two_ayahs(self):
+    def test_a_page_never_joins_two_ayahs(self):
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(gv, "build_overlays", wraps=gv.build_overlays) as build:
-            self._run(tmp, 1, ayah_texts=["aa bb cc dd", "ee ff gg hh ii jj kk ll"], durations=[4.0, 8.0])
-        self.assertEqual(build.call_args.args[0], ["aa bb cc dd", "ee ff gg hh ii", "jj kk ll"])
+                mock.patch.object(gv, "build_screen", wraps=gv.build_screen) as build:
+            _, compose, _ = self._run(tmp, 1, ayah_texts=["aa bb cc dd", "ee ff"], durations=[4.0, 8.0])
+        self.assertEqual([[word.text for word in ayah] for ayah in build.call_args.args[0]],
+                         [["aa", "bb", "cc", "dd"], ["ee", "ff"]])
+        self.assertEqual([len(starts) for _, starts in self._pages(compose)], [4, 2])
 
     def test_a_mark_that_opens_an_ayah_stays_with_that_ayah(self):
         words = [(0.1, 0.9), (1.0, 1.8), (2.0, 2.8), (3.0, 3.8), (6.0, 7.8)]
@@ -365,7 +588,15 @@ class ProcessVerseTests(unittest.TestCase):
             _, compose, _ = self._run(
                 tmp, 1, whisper=mock.Mock(return_value=(words, 0.1)),
                 ayah_texts=["aa bb cc dd", "* ee ff gg hh"], durations=[4.0, 4.0])
-        self.assertEqual([start for start, _ in compose.call_args.args[2]], [0.1, 6.0])
+        self.assertEqual([starts[0] for _, starts in self._pages(compose)], [0.1, 6.0])
+
+    def test_footage_shorter_than_the_video_repeats_softly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, compose, _ = self._run(tmp, 1, clip=5.0)
+            self.loop.assert_called_once()
+            self.assertEqual(compose.call_args.args[0], self.loop.call_args.args[1])
+            _, compose, _ = self._run(tmp, 1, clip=60.0)
+            self.loop.assert_not_called()
 
     def test_a_planned_reel_is_named_by_passage_and_has_no_rotation_index(self):
         with tempfile.TemporaryDirectory() as tmp:
