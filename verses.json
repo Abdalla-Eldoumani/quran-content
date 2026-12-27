@@ -115,7 +115,7 @@
     "surah": 9,
     "ayah": 51,
     "ayah_end": 51,
-    "name": "Nothing Befalls Us",
+    "name": "Only What Allah Has Decreed for Us",
     "reciter": "ar.husary",
     "scenery_query": "autumn lake trees reflection"
   },
@@ -283,7 +283,7 @@
     "surah": 29,
     "ayah": 69,
     "ayah_end": 69,
-    "name": "Strive in Our Way",
+    "name": "Those Who Strive for Us",
     "reciter": "ar.minshawi",
     "scenery_query": "crystal clear water stream aerial"
   },
@@ -443,7 +443,7 @@
     "surah": 64,
     "ayah": 11,
     "ayah_end": 11,
-    "name": "Trust in Allah: Tawakkul",
+    "name": "Allah Guides the Believing Heart",
     "reciter": "ar.minshawi",
     "scenery_query": "sand ripples desert aerial"
   },
@@ -3083,7 +3083,7 @@
     "surah": 3,
     "ayah": 121,
     "ayah_end": 129,
-    "name": "Battle of Uhud",
+    "name": "Uhud and Badr",
     "reciter": "ar.husary",
     "scenery_query": "moonlit clouds timelapse"
   },
@@ -4347,7 +4347,7 @@
     "surah": 18,
     "ayah": 71,
     "ayah_end": 73,
-    "name": "Musa and Al-Khidr: The Boy",
+    "name": "Musa and Al-Khidr: The Boat",
     "reciter": "ar.abdurrahmaansudais",
     "scenery_query": "tropical waterfall jungle aerial"
   },
@@ -4435,7 +4435,7 @@
     "surah": 2,
     "ayah": 120,
     "ayah_end": 123,
-    "name": "Following Ibrahim",
+    "name": "The Guidance of Allah",
     "reciter": "ar.husary",
     "scenery_query": "spring cherry blossom close up"
   },
@@ -5523,7 +5523,7 @@
     "surah": 56,
     "ayah": 27,
     "ayah_end": 40,
-    "name": "More on the Right",
+    "name": "Companions of the Right",
     "reciter": "ar.alafasy",
     "scenery_query": "snowy mountain peak aerial"
   },
@@ -5891,7 +5891,7 @@
     "surah": 3,
     "ayah": 187,
     "ayah_end": 189,
-    "name": "Covenant of Scholars",
+    "name": "Covenant of Those Given the Scripture",
     "reciter": "ar.husary",
     "scenery_query": "calm sea horizon aerial drone"
   },
@@ -6115,7 +6115,7 @@
     "surah": 55,
     "ayah": 52,
     "ayah_end": 55,
-    "name": "Fruits and Springs",
+    "name": "Every Fruit, Two Kinds",
     "reciter": "ar.husary",
     "scenery_query": "mountain clouds timelapse"
   },
@@ -6315,7 +6315,7 @@
     "surah": 56,
     "ayah": 15,
     "ayah_end": 26,
-    "name": "Companions of the Right",
+    "name": "Reward of the Foremost",
     "reciter": "ar.abdurrahmaansudais",
     "scenery_query": "river stream rocks close up"
   },
@@ -6595,7 +6595,7 @@
     "surah": 2,
     "ayah": 135,
     "ayah_end": 141,
-    "name": "Be Muslims",
+    "name": "We Believe in Allah",
     "reciter": "ar.abdurrahmaansudais",
     "scenery_query": "fog mountain forest aerial"
   },
@@ -8011,7 +8011,7 @@
     "surah": 55,
     "ayah": 68,
     "ayah_end": 73,
-    "name": "Green Gardens",
+    "name": "Fruit, Palm Trees and Pomegranates",
     "reciter": "ar.abdurrahmaansudais",
     "scenery_query": "waterfall rainforest mist"
   },
@@ -9003,7 +9003,7 @@
     "surah": 18,
     "ayah": 66,
     "ayah_end": 70,
-    "name": "Musa and Al-Khidr: The Boat",
+    "name": "Musa and Al-Khidr: The Condition",
     "reciter": "ar.muhammadayyoub",
     "scenery_query": "galaxy milky way timelapse"
   },
@@ -9571,7 +9571,7 @@
     "surah": 18,
     "ayah": 74,
     "ayah_end": 78,
-    "name": "Musa and Al-Khidr: The Wall",
+    "name": "Musa and Al-Khidr: The Boy and the Wall",
     "reciter": "ar.alafasy",
     "scenery_query": "starry night sky timelapse"
   },
