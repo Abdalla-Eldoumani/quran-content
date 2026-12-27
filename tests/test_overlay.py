@@ -37,6 +37,11 @@ class TextLayoutTests(unittest.TestCase):
         text = f"{HELLO}  {WORLD} * {HELLO}"
         self.assertEqual(" ".join(overlay.word_units(text)), " ".join(text.split()))
 
+    def test_the_sukoon_changes_only_where_it_is_drawn(self):
+        text = f"{HELLO}\u0652 {WORLD}"
+        self.assertEqual(overlay.drawn_marks(text), f"{HELLO}\u06e1 {WORLD}")
+        self.assertEqual(" ".join(overlay.wrap_arabic(text)), text)
+
     def test_wrapped_lines_are_slices_of_the_source_and_fit_the_panel(self):
         text = " ".join([PHRASE] * 20)
         lines = overlay.wrap_arabic(text)
