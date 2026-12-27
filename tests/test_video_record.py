@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 
-from video_record import passage_ref, read_record, record_path, write_record
+from video_record import describe_word_times, passage_ref, read_record, record_path, write_record
 
 
 class PassageRefTests(unittest.TestCase):
@@ -13,6 +13,16 @@ class PassageRefTests(unittest.TestCase):
 
     def test_range(self):
         self.assertEqual(passage_ref({"surah": 5, "ayah": 7, "ayah_end": 9}), "5:7-9")
+
+
+class WordTimesTests(unittest.TestCase):
+    def test_counts_the_ayahs_of_every_clock_and_names_the_ones_shown_whole(self):
+        word_times = {"5:1": "Quran.com", "5:2": "Quran.com", "5:3": "Whisper (small)", "5:4": None}
+        self.assertEqual(describe_word_times(word_times),
+                         "Quran.com for 2 ayahs; Whisper (small) for 1 ayah; shown whole 5:4")
+
+    def test_a_video_without_words_has_nothing_to_time(self):
+        self.assertEqual(describe_word_times({}), "no words on the screen")
 
 
 class RecordTests(unittest.TestCase):
