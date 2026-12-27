@@ -802,5 +802,22 @@ class RenderPlanTests(unittest.TestCase):
                 gv.render_plan(path)
 
 
+class RunSummaryTests(unittest.TestCase):
+    def test_the_end_of_a_run_says_which_clocks_were_used(self):
+        def fake(verse, number, total, subtitles):
+            path = os.path.join(tmp, f"{number}.mp4")
+            gv.write_record(path, {"word_times": {"94:5": "Quran.com", "94:6": None}})
+            return path
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gv, "log") as log, \
+                mock.patch.multiple(gv, process_verse=fake, save_log=mock.Mock(), OUTPUT_DIR=tmp), \
+                mock.patch.object(gv.shutil, "which", return_value="found"), \
+                mock.patch.dict(os.environ, {"PEXELS_API_KEY": "key"}), \
+                mock.patch.object(sys, "argv", ["generate_videos.py", "--verse", "63"]):
+            gv.main()
+        logged = [call.args[0] for call in log.call_args_list]
+        self.assertIn("Word times: Quran.com for 1 ayah; shown whole 94:6", logged)
+
+
 if __name__ == "__main__":
     unittest.main()
