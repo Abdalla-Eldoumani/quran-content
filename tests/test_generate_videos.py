@@ -379,6 +379,12 @@ class TimeWordsTests(unittest.TestCase):
         self.assertFalse(any(word.lit for ayah in ayahs for word in ayah))
         self.assertIn("Whisper timing failed: no model", self.log)
 
+    def test_an_ayah_without_a_length_is_an_error_and_shifts_nothing(self):
+        with mock.patch.object(gv, "fetch_word_times", return_value=[None, None]), \
+                mock.patch.object(gv, "transcribe_word_timestamps", return_value=_heard(EIGHT)):
+            with self.assertRaises(ValueError):
+                gv.time_words([FOUR.split(), FOUR_MORE.split()], 5, 1, "ar.husary", "a.mp3", [4.0])
+
     def test_words_never_start_before_the_one_ahead_of_them(self):
         heard = _heard(EIGHT)
         heard[2], heard[6] = (0.5, 0.6, heard[2][2]), (9.0, 9.5, heard[6][2])
