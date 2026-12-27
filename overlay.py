@@ -93,8 +93,17 @@ def _latin_font(size):
 _scratch = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
 
+def drawn_marks(text):
+    """The verse with the mushaf's sukoon, for drawing only.
+
+    quran.com writes the sukoon as U+0652, and the font draws that as a circle.
+    In the mushaf a circle is on a letter that isn't said.
+    """
+    return text.replace("\u0652", "\u06e1")
+
+
 def arabic_width(text, font):
-    return _scratch.textlength(text, font=font, **_RTL)
+    return _scratch.textlength(drawn_marks(text), font=font, **_RTL)
 
 
 # ── Arabic text ──────────────────────────────────────────────────────────────
@@ -149,7 +158,7 @@ def measure_ink(lines):
     geometry.
     """
     font = _arabic_font()
-    boxes = [font.getbbox(line, anchor="ms", **_RTL) for line in lines]
+    boxes = [font.getbbox(drawn_marks(line), anchor="ms", **_RTL) for line in lines]
     base = default_ink()
     return Ink(max(base.up, max(-box[1] for box in boxes) + _INK_MARGIN_UP),
                max(base.down, max(box[3] for box in boxes) + _INK_MARGIN_DOWN))
@@ -305,7 +314,7 @@ def _draw_arabic_panel(draw, box, line_count, lines, footer, ink):
     block_h = len(lines) * pitch
     top = y0 + _ARABIC_PAD_TOP + (line_count * pitch - block_h) // 2
     for i, line in enumerate(lines):
-        _text(draw, cx, top + i * pitch + ink.up, line, font, **_RTL)
+        _text(draw, cx, top + i * pitch + ink.up, drawn_marks(line), font, **_RTL)
 
     rule_y = y0 + _ARABIC_PAD_TOP + line_count * pitch + _FOOTER_GAP
     draw.line((x0 + 90, rule_y, x1 - 91, rule_y), fill=GOLD + (255,), width=1)
