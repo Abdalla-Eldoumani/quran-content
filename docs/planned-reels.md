@@ -34,7 +34,7 @@ python3 generate_videos.py --plan output/reels/<slug>/reel_plan.json
 
 This writes the video, its record and the caption files into the reel's own folder. It checks the length again before it encodes anything.
 
-The translation stands under the ayah in smaller letters and changes with it, and the last line names it. Gentium Book has no letter for the salla Allahu alayhi wa sallam ligature, which 34 ayahs of this translation use, so the renderer refuses a passage that has it. None of the 33 does.
+The translation stands under the ayah in smaller letters and changes with it, and the last line names it. One that's too long for that place comes in parts, and every part begins with a sentence. Only a sentence that doesn't fit by itself is cut. Gentium Book has no letter for the salla Allahu alayhi wa sallam ligature, which 34 ayahs of this translation use, so the renderer refuses a passage that has it. None of the 33 does.
 
 ## Look at it, then post it
 
