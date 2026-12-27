@@ -149,6 +149,15 @@ class IdentityTests(PostingCase):
         self.assertEqual([h["passage"] for h in state["history"]], ["2:1", "3:9"])
         self.assertEqual(state["next_post_index"], 10)
 
+    def test_the_summary_names_the_clock_the_words_follow(self):
+        times = {"3:9": "Quran.com", "3:10": None}
+        self.add_video("verse_0010_3_9.mp4", _record(9, "Sample Two", 3, 9, word_times=times))
+        self.stub_platforms()
+        with self.assertLogs("auto_post", "INFO") as logs:
+            self.assertEqual(auto_post.main(["--post-only"]), 0)
+        results = next(i for i, line in enumerate(logs.output) if "Results:" in line)
+        self.assertIn("Word times: Quran.com for 1 ayah; shown whole 3:10", logs.output[results + 1])
+
     def test_a_video_with_no_record_is_skipped_not_guessed_at(self):
         self.add_video("verse_0005_2_1.mp4")
         sent = self.stub_platforms()
