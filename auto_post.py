@@ -35,7 +35,7 @@ except ImportError:
 
 from captions import build_caption, build_youtube_description, build_youtube_title
 from generate_videos import OUTPUT_DIR, PassageTooLong, load_state, load_verses, process_verse, save_state
-from video_record import passage_ref, read_record
+from video_record import describe_word_times, passage_ref, read_record
 
 GRAPH_API_VERSION = "v25.0"
 GRAPH_API = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
@@ -304,6 +304,8 @@ def post_one_video(video_path, record, state, total, platform=None, dry_run=Fals
     any_succeeded = any(results.values())
     summary = ", ".join(f"{p}: {'OK' if s else 'FAILED'}" for p, s in results.items())
     logger.info(f"Results: {summary}")
+    if record.get("word_times"):
+        logger.info(f"Word times: {describe_word_times(record['word_times'])}")
     if dry_run:
         return any_succeeded
 
