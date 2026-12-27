@@ -34,9 +34,9 @@
       "keywords": ["patience", "perseverance", "resilience", "setback", "failure", "exams", "defeat", "endurance", "sabr"],
       "passages": [
         { "surah": 3, "ayah": 139, "ayah_end": 139, "name": "Do Not Weaken", "verified": false, "verified_on": null, "note": "" },
-        { "surah": 29, "ayah": 69, "ayah_end": 69, "name": "Strive in Our Way", "verified": false, "verified_on": null, "note": "" },
+        { "surah": 29, "ayah": 69, "ayah_end": 69, "name": "Those Who Strive for Us", "verified": false, "verified_on": null, "note": "" },
         { "surah": 53, "ayah": 39, "ayah_end": 40, "name": "Man Gets Only What He Strives For", "verified": false, "verified_on": null, "note": "" },
-        { "surah": 9, "ayah": 51, "ayah_end": 51, "name": "Nothing Befalls Us", "verified": false, "verified_on": null, "note": "" }
+        { "surah": 9, "ayah": 51, "ayah_end": 51, "name": "Only What Allah Has Decreed for Us", "verified": false, "verified_on": null, "note": "" }
       ]
     },
     {
@@ -55,7 +55,7 @@
       "keywords": ["trust", "tawakkul", "anxiety", "fear", "uncertainty", "alone", "loneliness", "worry", "stress"],
       "passages": [
         { "surah": 3, "ayah": 173, "ayah_end": 174, "name": "Sufficient is Allah", "verified": false, "verified_on": null, "note": "" },
-        { "surah": 64, "ayah": 11, "ayah_end": 11, "name": "Trust in Allah - Tawakkul", "verified": false, "verified_on": null, "note": "" },
+        { "surah": 64, "ayah": 11, "ayah_end": 11, "name": "Allah Guides the Believing Heart", "verified": false, "verified_on": null, "note": "Speaks of a disaster and a guided heart, not of relying on Allah. That comes two ayahs later, in 64:13." },
         { "surah": 57, "ayah": 4, "ayah_end": 4, "name": "He is With You Wherever You Are", "verified": false, "verified_on": null, "note": "Long ayah; check measured duration per reciter against the gate." },
         { "surah": 2, "ayah": 186, "ayah_end": 186, "name": "I Am Near", "verified": false, "verified_on": null, "note": "" },
         { "surah": 18, "ayah": 10, "ayah_end": 10, "name": "Dua of the Cave", "verified": false, "verified_on": null, "note": "" }
