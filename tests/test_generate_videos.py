@@ -21,6 +21,8 @@ import generate_videos as gv
 HELLO = "مرحبا"
 WORLD = "بالعالم"
 PHRASE = f"{HELLO} {WORLD}"
+FOUR, FOUR_MORE = "بيت كتاب قلم شمس", "نهر جبل شجر باب"  # nouns that share few letters
+EIGHT = f"{FOUR} {FOUR_MORE}"
 VERSE = {"surah": 5, "ayah": 1, "ayah_end": 1, "name": "Sample Name",
          "reciter": "ar.husary", "scenery_query": "sea"}
 
@@ -153,98 +155,237 @@ class AudioFallbackTests(unittest.TestCase):
 
 
 class WhisperTests(unittest.TestCase):
-    class _Word:
-        def __init__(self, start, end):
-            self.start, self.end = start, end
-
-    class _Segment:
-        def __init__(self, words):
-            self.words = words
-
     class _Model:
-        def __init__(self, segments):
-            self._segments = segments
+        def __init__(self, *words):
+            self._words = [mock.Mock(start=start, end=end, word=word) for start, end, word in words]
 
         def transcribe(self, *args, **kwargs):
-            return iter(self._segments), None
+            return iter([mock.Mock(words=self._words), mock.Mock(words=None)]), None
 
-    def test_returns_word_times_and_the_speech_onset(self):
-        words = [self._Word(0.4, 0.7), self._Word(0.8, 1.1)]
-        model = self._Model([self._Segment(words)])
-        with mock.patch.object(gv, "get_whisper_model", return_value=model):
-            segments, onset = gv.transcribe_word_timestamps("a.mp3")
-        self.assertEqual(segments, [(0.4, 0.7), (0.8, 1.1)])
-        self.assertEqual(onset, 0.4)
+    def test_returns_every_word_it_heard_with_its_times(self):
+        words = [(0.4, 0.7, HELLO), (0.8, 1.1, WORLD)]
+        with mock.patch.object(gv, "get_whisper_model", return_value=self._Model(*words)):
+            self.assertEqual(gv.transcribe_word_timestamps("a.mp3"), words)
 
-    def test_a_model_that_cannot_run_is_fatal_and_says_why(self):
+    def test_a_model_that_cannot_run_is_an_error_that_says_why(self):
         with mock.patch.object(gv, "get_whisper_model", side_effect=TypeError("metadata_errors")):
             with self.assertRaisesRegex(RuntimeError, "Whisper timing failed: TypeError: metadata_errors"):
                 gv.transcribe_word_timestamps("a.mp3")
 
-    def test_hearing_no_words_is_fatal(self):
-        with mock.patch.object(gv, "get_whisper_model", return_value=self._Model([])):
+    def test_hearing_no_words_is_an_error(self):
+        with mock.patch.object(gv, "get_whisper_model", return_value=self._Model()):
             with self.assertRaisesRegex(RuntimeError, "no words detected"):
                 gv.transcribe_word_timestamps("a.mp3")
 
 
-class ChunkingTests(unittest.TestCase):
-    def test_chunk_to_segment_mapping_covers_every_segment_proportionally(self):
-        ranges = gv._map_chunks_to_segments([5, 5], num_segments=8)
-        self.assertEqual(ranges, [(0, 4), (4, 8)])
+# What Quran.com answered for three recordings. The numbers of the first reciter come as text.
+SUDAIS = [
+    {"verse_key": "94:5", "url": "Sudais/mp3/094005.mp3", "segments": [
+        ["0", "1", "120", "1000"], ["1", "2", "1010", "1360"], ["2", "3", "1370", "2140"], ["3", "4", "2150", "2690"]]},
+    {"verse_key": "94:6", "url": "Sudais/mp3/094006.mp3", "segments": [
+        ["0", "1", "30", "880"], ["1", "2", "890", "1250"], ["2", "3", "1260", "1940"], ["3", "4", "1950", "2890"]]},
+]
+MINSHAWI = [{"verse_key": "2:181", "url": "Minshawi/Murattal/mp3/002181.mp3", "segments": [
+    [0, 1, 1200, 2340], [1, 2, 2350, 3800], [2, 3, 3810, 4950], [3, 4, 4960, 6300], [4, 5, 6310, 9410],
+    [5, 6, 9420, 10620], [6, 7, 10630, 11280], [7, 8, 11290, 12350], [8, 9, 12360, 15300], [9, 10, 15750, 16810],
+    [10, 11, 16820, 17780], [11, 12, 17790, 19000], [12, 13, 19010, 19940]]}]
 
-    def test_chunk_timings_run_from_first_to_last_word_of_each_chunk(self):
-        segments = [(0.0, 0.4), (0.5, 0.9), (1.0, 1.4), (1.5, 1.9)]
-        self.assertEqual(gv.build_whisper_chunk_timings(segments, [2, 2]),
-                         [(0.0, 0.9), (1.0, 1.9)])
+
+class FetchWordTimesTests(unittest.TestCase):
+    def _fetch(self, reciter, surah, ayah, counts, answer=(), lengths=(3.0, 3.0), files=mock.DEFAULT):
+        """What the tool makes of an answer, for recordings of three seconds and copies as long as lengths says."""
+        def get(url, params, timeout):
+            self.assertLessEqual(timeout, 10)
+            if isinstance(answer, Exception):
+                raise answer
+            if "/recitations/" in url:
+                self.assertEqual(params, {"chapter_number": surah, "fields": "segments"})
+                return mock.Mock(json=lambda: {"audio_files": list(answer)})
+            return mock.Mock(content=next(copies))
+
+        copies = iter([b"copy"] * len(counts)) if files is mock.DEFAULT else files
+        with mock.patch.object(gv.requests, "get", side_effect=get) as asked, mock.patch.object(gv.time, "sleep"), \
+                mock.patch.object(gv, "get_duration", side_effect=lengths), mock.patch.object(gv, "log") as log:
+            found = gv.fetch_word_times(surah, ayah, counts, [3.0] * len(counts), reciter)
+        self.log = " ".join(call.args[0] for call in log.call_args_list)
+        self.asked = [call.args[0] for call in asked.call_args_list]
+        return found
+
+    def test_times_that_fit_the_words_and_the_recording_are_used(self):
+        first, second = self._fetch("ar.abdurrahmaansudais", 94, 5, [4, 4], SUDAIS)
+        self.assertEqual(first, [(0.12, 1.0), (1.01, 1.36), (1.37, 2.14), (2.15, 2.69)])
+        self.assertEqual(second, [(0.03, 0.88), (0.89, 1.25), (1.26, 1.94), (1.95, 2.89)])
+        self.assertEqual(self.asked, [f"{gv.QURAN_API_BASE}/quran/recitations/3",
+                                      "https://verses.quran.com/Sudais/mp3/094005.mp3",
+                                      "https://verses.quran.com/Sudais/mp3/094006.mp3"])
+
+    def test_a_count_that_is_off_by_one_is_refused(self):
+        self.assertEqual(self._fetch("ar.minshawi", 2, 181, [14], MINSHAWI), [None])
+        self.assertIn("2:181: 13 word times for 14 words", self.log)
+
+    def test_one_entry_for_two_words_is_refused_even_if_the_count_fits(self):
+        entry = dict(SUDAIS[0], segments=[["0", "2", "120", "1360"], *SUDAIS[0]["segments"][1:]])
+        self.assertEqual(self._fetch("ar.abdurrahmaansudais", 94, 5, [4], [entry]), [None])
+        self.assertIn("out of order", self.log)
+
+    def test_times_that_run_backwards_are_refused(self):
+        entry = dict(SUDAIS[0], segments=[*SUDAIS[0]["segments"][:3], ["3", "4", "1300", "2690"]])
+        self.assertEqual(self._fetch("ar.abdurrahmaansudais", 94, 5, [4], [entry]), [None])
+        self.assertIn("out of order", self.log)
+
+    def test_times_of_another_recording_are_refused(self):
+        first, second = self._fetch("ar.abdurrahmaansudais", 94, 5, [4, 4], SUDAIS, lengths=(3.2, 3.07))
+        self.assertIsNone(first)
+        self.assertEqual(len(second), 4)
+        self.assertIn("94:5: the word times belong to a recording of 3.20s, not 3.00s", self.log)
+
+    def test_an_ayah_that_is_not_in_the_answer_has_no_times(self):
+        self.assertIsNone(self._fetch("ar.abdurrahmaansudais", 94, 5, [4, 4], SUDAIS[:1])[1])
+        self.assertIn("94:6: 0 word times for 4 words", self.log)
+
+    def test_no_answer_is_tried_twice_and_then_given_up(self):
+        for error in (gv.requests.ConnectionError("down"), gv.requests.Timeout("slow")):
+            with self.subTest(error=error):
+                self.assertEqual(self._fetch("ar.minshawi", 2, 181, [14, 9], error), [None, None])
+                self.assertEqual(len(self.asked), 2)
+                self.assertIn(f"No word times from Quran.com: {type(error).__name__}", self.log)
+
+    def test_an_answer_that_looks_different_is_given_up(self):
+        self.assertEqual(self._fetch("ar.minshawi", 2, 181, [14], [{"key": "2:181"}]), [None])
+        self.assertIn("No word times from Quran.com: KeyError", self.log)
+
+    def test_what_was_found_before_the_answers_stopped_is_kept(self):
+        def files():
+            yield b"copy"
+            raise gv.requests.Timeout("slow")
+
+        first, second = self._fetch("ar.abdurrahmaansudais", 94, 5, [4, 4], SUDAIS, files=files())
+        self.assertEqual(len(first), 4)
+        self.assertIsNone(second)
+
+    def test_there_is_nothing_to_ask_for_muhammad_ayyub(self):
+        self.assertEqual(self._fetch("ar.muhammadayyoub", 94, 5, [4, 4]), [None, None])
+        self.assertEqual(self.asked, [])
+        self.assertIn("no word times for ar.muhammadayyoub", self.log)
+
+    def test_every_other_reciter_in_the_list_has_word_times(self):
+        reciters = {verse["reciter"] for verse in gv.load_verses()}
+        self.assertEqual(reciters - set(gv.TIMED_RECITATIONS), {"ar.muhammadayyoub"})
+        self.assertIn(gv.FALLBACK_RECITER, gv.TIMED_RECITATIONS)
 
 
-class AnchoredTimingTests(unittest.TestCase):
-    # two ayahs of four words each; the second is recited from 4.0s
-    SPANS = [(4, 0.0, 4.0), (4, 4.0, 8.0)]
-    # Whisper heard three of the first ayah's words and two of the second's
-    HEARD = [(0.1, 0.9), (1.5, 2.2), (2.8, 3.8), (4.2, 5.2), (6.0, 7.6)]
+def _heard(text, start=0.0, step=1.0):
+    """What Whisper would return for words said one after the other."""
+    return [(start + i * step, start + (i + 1) * step, f" {word}") for i, word in enumerate(text.split())]
 
-    def test_proportional_timing_starts_the_second_ayah_too_early(self):
-        timings = gv.build_whisper_chunk_timings(self.HEARD, [4, 4])
-        self.assertLess(timings[1][0], 4.0)
 
-    def test_a_missed_word_does_not_pull_the_next_ayah_forward(self):
-        timings = gv.build_whisper_chunk_timings(self.HEARD, [4, 4], ayah_spans=self.SPANS)
-        self.assertEqual(timings, [(0.1, 3.8), (4.2, 7.6)])
+class PairByLettersTests(unittest.TestCase):
+    def _starts(self, text, heard):
+        return [times and round(times[0], 2) for times in gv.pair_by_letters(text.split(), heard)]
 
-    def test_an_ayah_whisper_heard_nothing_in_is_spread_over_its_span(self):
-        heard = [(0.1, 0.9), (1.0, 1.8)]
-        timings = gv.build_whisper_chunk_timings(
-            heard, [3, 3], ayah_spans=[(2, 0.0, 2.0), (4, 2.0, 6.0)])
-        self.assertEqual(timings, [(0.1, 3.0), (3.0, 6.0)])
+    def test_every_word_gets_the_time_it_was_heard_at(self):
+        self.assertEqual(gv.pair_by_letters(EIGHT.split(), _heard(EIGHT)), [(i, i + 1) for i in range(8)])
 
-    def test_a_word_that_runs_past_the_last_span_still_belongs_to_the_last_ayah(self):
-        heard = [(0.1, 0.9), (7.9, 8.5)]
-        timings = gv.build_whisper_chunk_timings(
-            heard, [1, 1], ayah_spans=[(1, 0.0, 4.0), (1, 4.0, 8.0)])
-        self.assertEqual(timings, [(0.1, 0.9), (7.9, 8.5)])
+    def test_a_number_that_whisper_puts_in_moves_nothing(self):
+        heard = [*_heard(FOUR), (4.0, 4.5, "193."), *_heard(FOUR_MORE, 5.0)]
+        self.assertEqual(self._starts(EIGHT, heard), [0, 1, 2, 3, 5, 6, 7, 8])
 
-    def test_chunk_starts_never_run_backwards(self):
-        heard = [(0.1, 3.9), (3.5, 4.4), (4.5, 6.0)]
-        timings = gv.build_whisper_chunk_timings(
-            heard, [1, 1, 1], ayah_spans=[(2, 0.0, 4.0), (1, 4.0, 8.0)])
-        starts = [t[0] for t in timings]
+    def test_a_word_heard_as_two_starts_with_the_first(self):
+        self.assertEqual(self._starts("كتاب بالعالم قلم", _heard("كتاب بال عالم قلم")), [0, 1, 3])
+
+    def test_two_words_heard_as_one_share_its_time(self):
+        self.assertEqual(self._starts("بيت قلم نهر", [(0, 2, "بيتقلم"), (2, 3, "نهر")]), [0, 1, 2])
+
+    def test_the_spelling_of_the_mushaf_is_no_obstacle(self):
+        self.assertEqual(self._starts("ٱلكتٰبُ أعلىٰ مكتبة", _heard("الكتاب اعلي مكتبه")), [0, 1, 2])
+
+    def test_a_word_it_did_not_hear_has_no_time(self):
+        self.assertEqual(self._starts("بيت قلم شمس", _heard("بيت") + _heard("شمس", 2.0)), [0, None, 2])
+
+    def test_one_letter_in_common_is_not_enough(self):
+        self.assertEqual(self._starts("بيت قلم شمس", _heard("بيت قرد شمس")), [0, None, 2])
+
+
+class TimeWordsTests(unittest.TestCase):
+    """Two ayahs of four words each, in recordings of four seconds, unless a test says otherwise."""
+
+    PUBLISHED = [(0.1, 1), (1, 2), (2, 3), (3, 3.9)]
+
+    def _time(self, heard=(), published=(None, None), ayahs=(FOUR, FOUR_MORE)):
+        whisper = mock.Mock(side_effect=heard) if isinstance(heard, Exception) else mock.Mock(return_value=list(heard))
+        units = [ayah.split() for ayah in ayahs]
+        with mock.patch.object(gv, "fetch_word_times", return_value=list(published)), \
+                mock.patch.object(gv, "transcribe_word_timestamps", whisper), \
+                mock.patch.object(gv, "WHISPER_MODEL_SIZE", "small"), mock.patch.object(gv, "log") as log:
+            timed, clocks = gv.time_words(units, 5, 1, "ar.husary", "a.mp3", [float(len(words)) for words in units])
+        self.log = " ".join(call.args[0] for call in log.call_args_list)
+        self.whisper = whisper
+        self.assertEqual([[word.text for word in ayah] for ayah in timed], units)
+        return timed, clocks
+
+    @staticmethod
+    def _starts(ayah):
+        return [round(word.start, 2) for word in ayah]
+
+    def test_published_times_come_first_and_whisper_is_not_run(self):
+        (first, second), clocks = self._time(published=(self.PUBLISHED, self.PUBLISHED))
+        self.assertEqual(clocks, ["Quran.com", "Quran.com"])
+        self.assertEqual(self._starts(first), [0.1, 1, 2, 3])
+        self.assertEqual(self._starts(second), [4.1, 5, 6, 7])
+        self.assertTrue(all(word.lit for word in first + second))
+        self.whisper.assert_not_called()
+
+    def test_whisper_times_only_the_ayah_that_has_no_published_times(self):
+        ayahs, clocks = self._time(_heard(EIGHT, 0.3, 0.9), published=(self.PUBLISHED, None))
+        self.assertEqual(clocks, ["Quran.com", "Whisper (small)"])
+        self.assertEqual([self._starts(ayah) for ayah in ayahs], [[0.1, 1, 2, 3], [4, 4.8, 5.7, 6.6]])
+
+    def test_a_word_it_missed_does_not_pull_the_next_ayah_forward(self):
+        heard = _heard(EIGHT)
+        (first, second), clocks = self._time(heard[:7])
+        self.assertEqual(clocks, ["Whisper (small)", None])
+        self.assertEqual(self._starts(first), [0, 1, 2, 3])
+        self.assertGreaterEqual(second[0].start, 4)
+
+    def test_a_word_it_missed_shares_the_time_between_its_neighbours(self):
+        heard = [times for times in _heard(EIGHT) if times[0] not in (0, 3)]
+        self.assertEqual(self._time(heard, (None,), (EIGHT,))[1], [None])
+        (ayah,), clocks = self._time([(0.2, 1, " بيت"), *heard], (None,), (EIGHT,))
+        self.assertEqual(clocks, ["Whisper (small)"])
+        self.assertEqual(self._starts(ayah), [0.2, 1, 2, 3, 4, 5, 6, 7])
+
+    def test_a_word_heard_a_little_too_early_starts_with_its_own_ayah(self):
+        heard = _heard(EIGHT)
+        heard[4] = (3.6, 5.0, heard[4][2])
+        (_, second), clocks = self._time(heard)
+        self.assertEqual(clocks[1], "Whisper (small)")
+        self.assertEqual(self._starts(second), [4, 5, 6, 7])
+
+    def test_a_word_heard_far_from_its_ayah_does_not_count(self):
+        heard = _heard(EIGHT)
+        self.assertEqual(self._time([*heard[:4], *_heard(FOUR_MORE, 9.1)])[1], ["Whisper (small)", None])
+
+    def test_an_ayah_of_which_too_little_was_heard_is_shown_whole(self):
+        (first, second), clocks = self._time(_heard(EIGHT)[:6])
+        self.assertEqual(clocks, ["Whisper (small)", None])
+        self.assertTrue(all(word.lit for word in first))
+        self.assertFalse(any(word.lit for word in second))
+        self.assertEqual((second[0].start, second[-1].end), (4, 8))
+        self.assertIn("5:2 is shown whole: Whisper heard 2 of its 4 words", self.log)
+
+    def test_nothing_is_lit_word_by_word_when_whisper_cannot_run(self):
+        ayahs, clocks = self._time(RuntimeError("Whisper timing failed: no model"))
+        self.assertEqual(clocks, [None, None])
+        self.assertFalse(any(word.lit for ayah in ayahs for word in ayah))
+        self.assertIn("Whisper timing failed: no model", self.log)
+
+    def test_words_never_start_before_the_one_ahead_of_them(self):
+        heard = _heard(EIGHT)
+        heard[2], heard[6] = (0.5, 0.6, heard[2][2]), (9.0, 9.5, heard[6][2])
+        ayahs, _ = self._time(heard)
+        starts = [word.start for ayah in ayahs for word in ayah]
         self.assertEqual(starts, sorted(starts))
-
-    def test_chunks_that_share_one_heard_word_still_get_time_each(self):
-        # six words in the ayah, and Whisper heard only one long one
-        timings = gv.build_whisper_chunk_timings([(0.0, 6.0)], [5, 1], ayah_spans=[(6, 0.0, 6.0)])
-        self.assertEqual(timings, [(0.0, 5.0), (5.0, 6.0)])
-
-    def test_spans_that_do_not_cover_the_text_are_an_error(self):
-        with self.assertRaises(ValueError):
-            gv.build_whisper_chunk_timings(self.HEARD, [5, 4], ayah_spans=self.SPANS)
-
-    def test_spans_pair_each_ayah_with_its_slice_of_the_audio(self):
-        self.assertEqual(gv._ayah_spans(["aa bb", "cc"], [1.0, 2.0]), [(2, 0.0, 1.0), (1, 1.0, 3.0)])
-
-    def test_spans_are_dropped_when_a_duration_is_missing(self):
-        self.assertIsNone(gv._ayah_spans(["aa bb", "cc"], [1.0]))
+        self.assertTrue(all(word.end >= word.start for ayah in ayahs for word in ayah))
 
 
 def _spoken(text, start=0.0, step=1.0, pauses=()):
@@ -478,6 +619,13 @@ class BuildScreenTests(unittest.TestCase):
         self.assertEqual([mark.start for mark in tracks[0][0].marks],
                          [1.0 - gv.ANTICIPATION_S, 2.0 - gv.ANTICIPATION_S])
 
+    def test_an_ayah_without_a_clock_is_white_all_the_time(self):
+        ayahs = [_spoken("aa bb", 0), [word._replace(lit=False) for word in _spoken("cc dd", 2)]]
+        tracks, _ = self._build(ayahs)
+        self.assertEqual([mark.start for mark in tracks[0][1].marks], [None, None])
+        self.assertEqual(tracks[0][1].turn, 2 - gv.ANTICIPATION_S)
+        self.assertIsNotNone(tracks[0][0].marks[0].start)
+
     def test_a_page_never_joins_two_ayahs(self):
         tracks, drawn = self._build([_spoken("aa bb", 0), _spoken("cc dd", 2)])
         self.assertEqual([[unit for line in args[0] for unit in line] for args in drawn], [["aa", "bb"], ["cc", "dd"]])
@@ -533,7 +681,8 @@ class ProcessVerseTests(unittest.TestCase):
                                                      "Sample Surah", PHRASE)),
             fetch_audio_with_fallback=fake_audio,
             get_duration=clip_length,
-            transcribe_word_timestamps=whisper or mock.Mock(return_value=([(0.2, 0.5)] * 6, 0.2)),
+            fetch_word_times=lambda surah, ayah, counts, *_: [None] * len(counts),
+            transcribe_word_timestamps=whisper or mock.Mock(return_value=_heard(" ".join([PHRASE] * 3), 0.2, 0.5)),
             fetch_background_video=background,
             loop_softly=mock.DEFAULT,
             compose_video=compose,
@@ -560,34 +709,32 @@ class ProcessVerseTests(unittest.TestCase):
         self.assertEqual(record["reciter"], "ar.husary")
         self.assertEqual(record["reciter_used"], gv.FALLBACK_RECITER)
         self.assertIsNone(record["translation"])
+        self.assertEqual(record["word_times"], {"5:1": f"Whisper ({gv.WHISPER_MODEL_SIZE})"})
         self.assertEqual(record["background"]["id"], 7)
         self.assertAlmostEqual(compose.call_args.args[-1], 0.25)
 
     def test_words_are_timed_inside_the_ayah_being_recited(self):
-        words = [(0.1, 0.9), (1.0, 1.8), (2.0, 2.8), (3.0, 3.8), (6.0, 7.8)]
+        words = [*_heard(FOUR, 0.1, 0.9), *_heard(FOUR_MORE, 6.0, 0.4)]
         with tempfile.TemporaryDirectory() as tmp:
-            _, compose, _ = self._run(
-                tmp, 1, whisper=mock.Mock(return_value=(words, 0.1)),
-                ayah_texts=["aa bb cc dd", "ee ff gg hh"], durations=[4.0, 4.0])
+            _, compose, _ = self._run(tmp, 1, whisper=mock.Mock(return_value=words),
+                                      ayah_texts=[FOUR, FOUR_MORE], durations=[4.0, 4.0])
         first, second = self._pages(compose)
-        self.assertEqual(first[1], [0.1, 1.0, 2.0, 3.0])
-        self.assertEqual(second[1][0], 6.0)
+        self.assertEqual(first[1], [0.1, 1.0, 1.9, 2.8])
+        self.assertEqual(second[1], [6.0, 6.4, 6.8, 7.2])
         self.assertLess(second[0], 6.0)
 
     def test_a_page_never_joins_two_ayahs(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(gv, "build_screen", wraps=gv.build_screen) as build:
-            _, compose, _ = self._run(tmp, 1, ayah_texts=["aa bb cc dd", "ee ff"], durations=[4.0, 8.0])
+            self._run(tmp, 1, ayah_texts=["aa bb cc dd", "ee ff"], durations=[4.0, 8.0])
         self.assertEqual([[word.text for word in ayah] for ayah in build.call_args.args[0]],
                          [["aa", "bb", "cc", "dd"], ["ee", "ff"]])
-        self.assertEqual([len(starts) for _, starts in self._pages(compose)], [4, 2])
 
     def test_a_mark_that_opens_an_ayah_stays_with_that_ayah(self):
-        words = [(0.1, 0.9), (1.0, 1.8), (2.0, 2.8), (3.0, 3.8), (6.0, 7.8)]
+        words = [*_heard(FOUR, 0.1, 0.9), *_heard(FOUR_MORE, 6.0, 0.4)]
         with tempfile.TemporaryDirectory() as tmp:
-            _, compose, _ = self._run(
-                tmp, 1, whisper=mock.Mock(return_value=(words, 0.1)),
-                ayah_texts=["aa bb cc dd", "* ee ff gg hh"], durations=[4.0, 4.0])
+            _, compose, _ = self._run(tmp, 1, whisper=mock.Mock(return_value=words),
+                                      ayah_texts=[FOUR, f"* {FOUR_MORE}"], durations=[4.0, 4.0])
         self.assertEqual([starts[0] for _, starts in self._pages(compose)], [0.1, 6.0])
 
     def test_footage_shorter_than_the_video_repeats_softly(self):
@@ -605,12 +752,16 @@ class ProcessVerseTests(unittest.TestCase):
             with open(os.path.join(tmp, "reel_5_1.json"), encoding="utf-8") as f:
                 self.assertIsNone(json.load(f)["index"])
 
-    def test_whisper_failure_stops_the_video_before_any_footage_is_fetched(self):
+    def test_a_video_without_any_clock_shows_its_ayahs_whole_and_says_so(self):
         failing = mock.Mock(side_effect=RuntimeError("Whisper timing failed: boom"))
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(RuntimeError, "Whisper timing failed"):
-                self._run(tmp, 1, whisper=failing)
-            self.assertEqual(os.listdir(tmp), [])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gv, "log") as log:
+            path, compose, _ = self._run(tmp, 1, whisper=failing, ayah_texts=["aa bb", "cc dd"], durations=[4.0, 4.0])
+            self.assertEqual(gv.read_record(path)["word_times"], {"5:1": None, "5:2": None})
+        ayah_track = compose.call_args.args[1][0]
+        self.assertEqual({mark.start for page in ayah_track for mark in page.marks}, {None})
+        logged = " ".join(call.args[0] for call in log.call_args_list)
+        self.assertIn("Whisper timing failed: boom", logged)
+        self.assertIn("Word times: shown whole 5:1, 5:2", logged)
 
     def test_the_duration_budget_stops_an_over_long_reel_before_whisper_runs(self):
         whisper = mock.Mock()
