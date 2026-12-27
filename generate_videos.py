@@ -3,8 +3,8 @@
 Quran Verse Video Generator
 
 Generates short-form vertical videos (1080x1920) of Quran verses.
-Arabic text appears in timed chunks (~5 words) synced to the recitation audio,
-over scenic background videos from Pexels. A JSON record beside each video names
+The ayah stands on footage from Pexels, a page for every breath of the reciter,
+and its words light up as they are recited. A JSON record beside each video names
 the passage it contains, the reciter actually heard, and the footage credit.
 """
 
@@ -19,7 +19,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from itertools import groupby
+from collections import namedtuple
+from contextlib import suppress
+from itertools import groupby, pairwise
+from math import inf
+from operator import add, itemgetter
 
 # Fix Windows console encoding for Arabic text output
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
@@ -28,6 +32,7 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 import requests
+from PIL import Image, ImageChops
 
 import overlay
 from captions import build_caption, build_youtube_description, build_youtube_title
@@ -57,11 +62,33 @@ WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL", "large-v3")
 EXTRA_DURATION_S = 3.0
 SHORTS_MAX_S = 180  # YouTube Shorts accepts videos up to three minutes
 API_SLEEP_S = 2
-WORDS_PER_CHUNK = 5
-CHUNK_ANTICIPATION_S = 0.150  # show text 150ms before reciter speaks
+ANTICIPATION_S = 0.150  # a word starts to light up 150ms before the reciter says it
+BREATH_S = 0.25  # a silence this long between two words is a breath
+MIN_PAGE_S = 1.5  # anything shorter would only flash on the screen
+LOOK_AHEAD_S = 0.6  # how long before its first word a page may come on
+DISSOLVE_S = 1.5  # how long a clip takes to dissolve into its beginning when it has to repeat
 
 FALLBACK_RECITER = "ar.alafasy"
 FALLBACK_SCENERY = "ocean waves aerial"
+
+# A clip never shows people, animals' faces, crosses, idols, graves or a brand, and nothing in it
+# moves fast behind the words. Pexels puts the title of a clip into its address, so one whose
+# title names any of that is passed over. A title doesn't say everything that's in the picture,
+# so look at a video before it's posted.
+UNSUITABLE = frozenset("""
+    person people man men woman women boy boys girl girls child children kid kids baby couple family
+    friends crowd tourist tourists hiker hikers surfer surfers swimmer swimmers diver divers climber
+    climbers cyclist biker rider skier skiers farmer fisherman model bride groom hand hands face
+    faces silhouette selfie yoga walking hiking surfing swimming diving riding fishing
+    animal animals wildlife dog dogs cat cats horse horses cow cows cattle sheep goat goats deer lion
+    tiger elephant monkey bear wolf fox bird birds eagle owl parrot duck ducks swan swans penguin
+    penguins seal seals dolphin dolphins whale whales shark sharks turtle turtles fish
+    church churches cathedral chapel cross crosses crucifix jesus christ christmas angel angels temple
+    temples shrine pagoda buddha buddhist hindu statue statues sculpture idol idols cemetery graveyard
+    grave graves gravestone tombstone tomb tombs
+    logo logos brand sign billboard
+    hyperlapse fast speeding racing race driving car cars traffic highway fpv
+""".split())
 
 # Instagram wants AAC at 128 kbps and the moov atom at the front of the file.
 ENCODE_ARGS = [
@@ -71,6 +98,8 @@ ENCODE_ARGS = [
 BACKGROUND_FILTER = (
     "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30"
 )
+
+Word = namedtuple("Word", "text start end")  # a word of an ayah, and when it's recited
 
 
 # ── Logging ──────────────────────────────────────────────────────────────────
@@ -136,16 +165,17 @@ def _quran_get(path, **params):
 
 
 def fetch_ayah_texts(surah, ayah_start, ayah_end):
-    """Fetch the Arabic (Uthmani) text of each ayah in a range, as recited.
+    """Fetch the Arabic text of each ayah in a range, as recited.
 
     Returns (texts, surah_name, surah_name_ar) with one string per ayah, so the
     recitation can be timed ayah by ayah. The text is api.quran.com's
-    text_uthmani, used as served apart from outer whitespace; it has no basmala
-    ahead of ayah 1, so nothing is stripped. One request returns the whole
-    chapter keyed by verse, which keeps a range to two requests.
+    text_qpc_hafs, which belongs to the font it's drawn with and ends with the
+    ayah's number. It's used as served apart from outer whitespace, and it has no
+    basmala ahead of ayah 1, so nothing is stripped. One request returns the
+    whole chapter keyed by verse, which keeps a range to two requests.
     """
-    verses = _quran_get("quran/verses/uthmani", chapter_number=surah)["verses"]
-    by_key = {v["verse_key"]: v["text_uthmani"].strip() for v in verses}
+    verses = _quran_get("quran/verses/qpc_hafs", chapter_number=surah)["verses"]
+    by_key = {v["verse_key"]: v["text_qpc_hafs"].strip() for v in verses}
     texts = [by_key.get(f"{surah}:{ayah}", "") for ayah in range(ayah_start, ayah_end + 1)]
     if not all(texts):
         raise RuntimeError(f"no Arabic text returned for {surah}:{ayah_start}-{ayah_end}")
@@ -209,7 +239,7 @@ def fetch_audio(surah, ayah_start, ayah_end, reciter, dest):
                 raise RuntimeError(f"Downloaded audio for {surah}:{ayah} is empty (0 bytes)")
             log(f"    Downloaded {surah}:{ayah} audio: {size} bytes")
             audio_files.append(audio_path)
-            per_ayah_durations.append(get_audio_duration(audio_path))
+            per_ayah_durations.append(get_duration(audio_path))
 
         if len(audio_files) == 1:
             shutil.copy2(audio_files[0], dest)
@@ -249,8 +279,8 @@ def fetch_audio_with_fallback(surah, ayah_start, ayah_end, reciter, dest):
         return durations, FALLBACK_RECITER
 
 
-def get_audio_duration(path):
-    """Get audio duration in seconds using ffprobe."""
+def get_duration(path):
+    """Get the duration of an audio or video file in seconds using ffprobe."""
     result = subprocess.run(
         [
             "ffprobe", "-v", "error",
@@ -279,8 +309,15 @@ def verify_video_has_audio(path):
         raise RuntimeError(f"{os.path.basename(path)} has no audio stream")
 
 
+def _is_suitable(video):
+    # the address looks like https://www.pexels.com/video/video-of-forest-1448735/
+    return UNSUITABLE.isdisjoint(re.split(r"[^a-z]+", (video.get("url") or "").lower()))
+
+
 def fetch_background_video(query, dest):
     """Download a random HD portrait-oriented video from Pexels (>= 10s preferred).
+
+    Clips whose title names something from UNSUITABLE are left out.
 
     Returns the footage credit (Pexels id, page url, photographer) for the
     video's record.
@@ -296,11 +333,11 @@ def fetch_background_video(query, dest):
         params = {"query": q, "orientation": "portrait", "size": "large", "per_page": 30}
         r = requests.get(url, headers=headers, params=params, timeout=30)
         r.raise_for_status()
-        return r.json().get("videos", [])
+        return [v for v in r.json().get("videos", []) if _is_suitable(v)]
 
     videos = _search(query)
     if not videos:
-        log(f"    No Pexels results for '{query}', retrying with '{FALLBACK_SCENERY}'")
+        log(f"    No suitable Pexels results for '{query}', retrying with '{FALLBACK_SCENERY}'")
         time.sleep(API_SLEEP_S)
         videos = _search(FALLBACK_SCENERY)
     if not videos:
@@ -333,20 +370,7 @@ def fetch_background_video(query, dest):
     }
 
 
-# ── Arabic text timing ───────────────────────────────────────────────────────
-
-def split_into_chunks(text, words_per_chunk=WORDS_PER_CHUNK):
-    """Split one ayah into groups of ~N words, keeping pause marks with their word.
-
-    A last group of one or two words joins the group before it, because alone it
-    would only flash on the screen.
-    """
-    units = overlay.word_units(text)
-    starts = list(range(0, len(units), words_per_chunk))
-    if len(starts) > 1 and len(units) - starts[-1] <= 2:
-        starts.pop()
-    return [" ".join(units[i:j]) for i, j in zip(starts, starts[1:] + [len(units)])]
-
+# ── Word timing ──────────────────────────────────────────────────────────────
 
 def _map_chunks_to_segments(chunk_words, num_segments):
     """Map each chunk, given as its word count, to a range of heard segments.
@@ -469,74 +493,154 @@ def build_whisper_chunk_timings(whisper_segments, chunk_words, ayah_spans=None):
     return timings
 
 
-# ── Overlay rendering ────────────────────────────────────────────────────────
+# ── Pages ────────────────────────────────────────────────────────────────────
 
-def build_overlays(chunks, chunk_timings, audio_duration, footer, tmpdir, translation=None):
-    """Render the overlay PNGs for a video.
+def _texts(words):
+    return [word.text for word in words]
 
-    Returns (paths, timings) as parallel lists, timings audio-relative. For a
-    planned reel, translation is (per_ayah_durations, ayah_start, texts, credit):
-    each moment shows the Arabic chunk plus the translation of the ayah owning
-    it, switching exactly on ayah boundaries derived from the cumulative audio
-    durations. A translation too long for its panel even at the floor size is
-    paginated into equal sub-windows of that ayah's time span.
+
+def _seconds(words):
+    return words[-1].end - words[0].start
+
+
+def split_into_phrases(words):
+    """Cut an ayah where the mushaf marks a place to stop."""
+    phrases, first = [], 0
+    for i, word in enumerate(words, start=1):
+        if i == len(words) or overlay.has_pause_sign(word.text):
+            phrases.append(words[first:i])
+            first = i
+    return phrases
+
+
+def _cut(words, fits):
+    """Cut a phrase into as few pages as hold it.
+
+    If there's any other way, no page ends between two words that need each other (see
+    overlay.leans_on). After that a page should end where the reciter breathes, or at least not
+    in the middle of an expression, and be long enough to read. Then all of them should be
+    about the same length.
     """
-    lines = [overlay.wrap_arabic(chunk) for chunk in chunks]
-    max_lines = max(len(chunk_lines) for chunk_lines in lines)
-    ink = overlay.measure_ink([line for chunk_lines in lines for line in chunk_lines])
+    if fits(words):
+        return [words]
+    best = [((0, 0, 0, 0), [])]  # for the first 0, 1, 2 ... words: how good the best pages are, and the pages
+    for end, word in enumerate(words, start=1):
+        leans = inside = 0
+        if end < len(words):
+            leans = overlay.leans_on(word.text, words[end].text)
+            if words[end].start - word.end < BREATH_S:
+                inside = 1 + overlay.runs_on(word.text)
+        options = []
+        for start in range(end - 1, -1, -1):
+            page = words[start:end]
+            if not fits(page):
+                break
+            length = sum(len(overlay.letters(word.text)) for word in page)
+            cost = (leans, 1, inside + (_seconds(page) < MIN_PAGE_S), length ** 2)
+            options.append((tuple(map(add, best[start][0], cost)), [*best[start][1], page]))
+        if not options:
+            raise ValueError(f"a word is too wide for the screen: {word.text}")
+        best.append(min(options, key=itemgetter(0)))
+    return best[-1][1]
 
-    if translation is None:
-        frame = overlay.make_frame(max_lines, ink=ink)
-        paths = []
-        for i, chunk_lines in enumerate(lines):
-            dest = os.path.join(tmpdir, f"ov_{i:03d}.png")
-            overlay.render_overlay(dest, frame, max_lines, chunk_lines, footer)
-            paths.append(dest)
-        return paths, list(chunk_timings)
 
-    per_ayah_durations, ayah_start, texts, credit = translation
-    starts = [t[0] for t in chunk_timings]
-    windows = list(zip(starts, starts[1:] + [audio_duration]))
+def split_into_pages(words, fits):
+    """Cut one ayah into pages. fits says whether some words can be on the screen together.
 
-    ayah_spans, cursor = {}, 0.0
-    for offset, dur in enumerate(per_ayah_durations):
-        ayah_spans[ayah_start + offset] = (cursor, cursor + dur)
-        cursor += dur
+    A page ends where the mushaf marks a place to stop. A phrase between two such places stays
+    whole if it fits, wherever the reciter breathes. One that's over too quickly to read shares
+    the page of the one before it if both fit.
+    """
+    pages = []
+    for phrase in split_into_phrases(words):
+        if pages and min(_seconds(pages[-1]), _seconds(phrase)) < MIN_PAGE_S and fits(pages[-1] + phrase):
+            pages[-1] = pages[-1] + phrase
+        else:
+            pages.extend(_cut(phrase, fits))
+    return pages
 
-    budget = overlay.translation_text_budget(max_lines, ink)
-    ayah_pages = {}
-    for num, (span_start, span_end) in ayah_spans.items():
-        size, pages = overlay.fit_translation_pages(texts[num], budget)
-        sub = (span_end - span_start) / len(pages)
-        ayah_pages[num] = [
-            (page, size, span_start + p * sub, span_start + (p + 1) * sub)
-            for p, page in enumerate(pages)
-        ]
-    tallest = max(overlay.translation_panel_height(len(page), size)
-                  for pages in ayah_pages.values() for page, size, _s, _e in pages)
-    frame = overlay.make_frame(max_lines, tallest, ink)
 
-    paths, timings = [], []
-    for ci, (win_start, win_end) in enumerate(windows):
-        for num in ayah_spans:
-            for page, size, page_start, page_end in ayah_pages[num]:
-                ov_start, ov_end = max(win_start, page_start), min(win_end, page_end)
-                if ov_end > ov_start:
-                    dest = os.path.join(tmpdir, f"ov_{len(paths):03d}.png")
-                    overlay.render_overlay(dest, frame, max_lines, lines[ci], footer,
-                                           translation=(page, size, f"Translation: {credit}"))
-                    paths.append(dest)
-                    timings.append((ov_start, ov_end))
-    return paths, timings
+def page_turns(pages):
+    """When each page comes on, on the recitation's clock. The first is there from the beginning.
+
+    A page comes on ANTICIPATION_S before its first word, or earlier when the
+    reciter takes a breath, so it can be seen before his voice comes back.
+    """
+    turns = [-inf]
+    for i, (before, after) in enumerate(pairwise(pages), start=1):
+        voice = after[0].start
+        turn = min(voice - ANTICIPATION_S, max(voice - LOOK_AHEAD_S, before[-1].end + overlay.FADE_OUT_S))
+        if turn <= turns[-1]:
+            raise ValueError(f"page {i} would be on screen for no time (from {turns[-1]:.3f}s to {turn:.3f}s)")
+        turns.append(turn)
+    return turns
+
+
+def build_screen(ayahs, audio_duration, footer, translation=None):
+    """Lay out everything there is to read in a video, and when it is on the screen.
+
+    ayahs holds a list of Words per ayah. Every ayah is cut on its own, so a page
+    never joins two of them. For a planned reel, translation is (text of each
+    ayah, name of the translation). It turns together with the ayah it belongs
+    to, and one that is too long for its place even at the smallest size is shown
+    in parts of equal length. Returns the tracks that overlay.text_frames draws.
+    """
+    room = overlay.TEXT_HEIGHT if translation is None else overlay.ROOM_ABOVE_TRANSLATION
+    size = overlay.choose_size([_texts(phrase) for words in ayahs for phrase in split_into_phrases(words)], room)
+    pages_by_ayah = [split_into_pages(words, lambda page: overlay.fits_a_page(_texts(page), size, room))
+                     for words in ayahs]
+    pages = [page for ayah_pages in pages_by_ayah for page in ayah_pages]
+    turns = page_turns(pages)
+    lines = [overlay.set_lines(_texts(page), size) for page in pages]
+    pitch = overlay.line_pitch(lines, size)
+    height = overlay.ayah_height(lines, size, pitch)
+    top = overlay.SAFE_TOP + (overlay.TEXT_HEIGHT - height) / 2
+    credit, translation_track = None, []
+
+    if translation is not None:
+        translations, credit = translation
+        below = height + overlay.TRANSLATION_GAP
+        fitted = [overlay.fit_translation_pages(text, overlay.TEXT_HEIGHT - below) for text in translations]
+        tallest = max(overlay.translation_height(len(part), font_size)
+                      for font_size, parts in fitted for part in parts)
+        top -= (overlay.TRANSLATION_GAP + tallest) / 2
+        first = 0
+        for (font_size, parts), ayah_pages in zip(fitted, pages_by_ayah):
+            start, first = turns[first], first + len(ayah_pages)
+            end = turns[first] if first < len(turns) else audio_duration
+            share = (end - max(start, 0)) / len(parts)
+            translation_track += [
+                overlay.Page(start if i == 0 else max(start, 0) + i * share,
+                             overlay.translation_marks(part, font_size, top + below))
+                for i, part in enumerate(parts)]
+
+    ayah_track = [
+        overlay.Page(turn, overlay.ayah_marks(page_lines, [word.start - ANTICIPATION_S for word in page],
+                                              size, pitch, top + height / 2))
+        for turn, page_lines, page in zip(turns, lines, pages)]
+    last_line = [overlay.Page(-inf, overlay.last_line_marks(footer, credit))]
+    return [track for track in (ayah_track, translation_track, last_line) if track]
 
 
 # ── Video composition ────────────────────────────────────────────────────────
 
-def _run_ffmpeg(cmd):
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        log(f"  FFmpeg stderr: {result.stderr[-800:]}")
-        result.check_returncode()
+def _run_ffmpeg(cmd, frames=()):
+    """Run FFmpeg, writing raw frames to its standard input if it reads any."""
+    # its messages go to a file, because a pipe could fill up while the frames are being written
+    with tempfile.TemporaryFile() as errors, \
+            subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors) as process:
+        try:
+            # FFmpeg closes the pipe once it has enough, and its exit code tells if that was an error
+            with suppress(BrokenPipeError), process.stdin as pipe:
+                for frame in frames:
+                    pipe.write(frame)
+        except BaseException:
+            process.kill()  # or it would finish the video with the text standing still
+            raise
+        if process.wait() != 0:
+            errors.seek(0)
+            log(f"  FFmpeg stderr: {errors.read().decode(errors='replace')[-800:]}")
+            raise subprocess.CalledProcessError(process.returncode, cmd)
 
 
 def compose_video_no_subtitles(bg_path, audio_path, output_path, video_duration, audio_delay_s):
@@ -555,50 +659,80 @@ def compose_video_no_subtitles(bg_path, audio_path, output_path, video_duration,
     ])
 
 
-def compose_video(bg_path, overlay_paths, timings, audio_path, output_path, video_duration,
-                  audio_delay_s):
-    """Compose the final video with each overlay shown at its recitation time.
+def loop_softly(bg_path, dest, length):
+    """Write a copy of a clip whose end dissolves into its beginning, so it can repeat without a jump."""
+    _run_ffmpeg([
+        "ffmpeg", "-y", "-i", bg_path, "-an",
+        "-filter_complex",
+        f"[0:v]{BACKGROUND_FILTER},split[a][b];"
+        f"[a]trim=end={DISSOLVE_S},setpts=PTS-STARTPTS[start];"
+        f"[b]trim=start={DISSOLVE_S},setpts=PTS-STARTPTS[rest];"
+        f"[rest][start]xfade=duration={DISSOLVE_S}:offset={length - 2 * DISSOLVE_S:.3f}[outv]",
+        "-map", "[outv]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
+        dest,
+    ])
 
-    timings are audio-relative (start_s, end_s) per overlay. Each overlay turns
-    on CHUNK_ANTICIPATION_S early and off when the next one turns on, so two
-    overlays are never drawn at once.
+
+def brightest_spots(bg_path, seconds):
+    """The brightest every spot of the picture gets while the clip plays, one pixel per spot.
+
+    The clip is cropped as in the video and looked at five times a second.
     """
-    starts = [max(0.0, audio_delay_s + start - CHUNK_ANTICIPATION_S) for start, _ in timings]
-    ends = [audio_delay_s + end for _, end in timings]
-    for i in range(len(ends) - 1):
-        ends[i] = min(ends[i], starts[i + 1])
-    for i, (start, end) in enumerate(zip(starts, ends)):
-        if end <= start:
-            raise ValueError(f"overlay {i} would be on screen for no time ({start:.3f}s to {end:.3f}s)")
+    size = (overlay.WIDTH // overlay.SPOT, overlay.HEIGHT // overlay.SPOT)
+    raw = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-i", bg_path, "-t", str(seconds), "-an",
+            # the first fps saves scaling frames that nobody looks at
+            "-vf", f"fps=5,{BACKGROUND_FILTER},fps=5,scale={size[0]}:{size[1]}:flags=area",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ],
+        check=True, capture_output=True,
+    ).stdout
+    step = size[0] * size[1] * 3
+    if len(raw) < step:
+        raise RuntimeError("the background video has no frames")
+    brightest = Image.new("RGB", size)
+    for i in range(0, len(raw), step):
+        brightest = ImageChops.lighter(brightest, Image.frombytes("RGB", size, raw[i:i + step]))
+    return brightest
 
-    inputs = ["-stream_loop", "-1", "-i", bg_path]
-    for path in overlay_paths:
-        inputs.extend(["-i", path])
-    audio_idx = 1 + len(overlay_paths)
-    inputs.extend(["-i", audio_path])
 
-    filters = [f"[0:v]{BACKGROUND_FILTER}[bg]"]
-    prev = "bg"
-    for i, (start, end) in enumerate(zip(starts, ends)):
-        out = f"v{i}"
-        filters.append(
-            f"[{prev}][{i + 1}:v]overlay=0:0:format=auto:"
-            f"enable='gte(t,{start:.3f})*lt(t,{end:.3f})'[{out}]"
-        )
-        prev = out
+def darken_filter(dark):
+    """The FFmpeg filter that lays an even layer of black over a picture."""
+    # drawbox would do it in one word, but it darkens the colour planes of 4:2:0 video four times
+    keep = f"{1 - dark:.2f}"
+    colour = f"(val-128)*{keep}+128"
+    return f"format=yuv420p,lutyuv=y=(val-minval)*{keep}+minval:u={colour}:v={colour}"
 
+
+def compose_video(bg_path, tracks, audio_path, output_path, video_duration, audio_delay_s):
+    """Compose the final video: the footage, darkened evenly, and the text on it.
+
+    The footage is darkened as much as its brightest spot behind the letters
+    needs. The text is drawn frame by frame and goes to FFmpeg as a mask for white.
+    """
+    dark = overlay.darkness(brightest_spots(bg_path, video_duration), tracks)
+    log(f"  Darkening the footage by {dark:.0%}")
+    size = f"{overlay.WIDTH}x{overlay.HEIGHT}"
     delay_ms = int(audio_delay_s * 1000)
-    filters.append(f"[{audio_idx}:a]adelay={delay_ms}|{delay_ms},apad[outa]")
-
+    filters = [
+        f"[0:v]{BACKGROUND_FILTER},{darken_filter(dark)}[land]",
+        f"color=white:size={size}:rate={overlay.FPS}[white]",
+        "[white][1:v]alphamerge[letters]",
+        "[land][letters]overlay[outv]",
+        f"[2:a]adelay={delay_ms}|{delay_ms},apad[outa]",
+    ]
     _run_ffmpeg([
         "ffmpeg", "-y",
-        *inputs,
+        "-stream_loop", "-1", "-i", bg_path,
+        "-f", "rawvideo", "-pix_fmt", "gray", "-video_size", size, "-framerate", str(overlay.FPS), "-i", "pipe:0",
+        "-i", audio_path,
         "-filter_complex", ";".join(filters),
-        "-map", f"[{prev}]", "-map", "[outa]",
+        "-map", "[outv]", "-map", "[outa]",
         "-t", str(video_duration),
         *ENCODE_ARGS,
         output_path,
-    ])
+    ], overlay.text_frames(tracks, video_duration, audio_delay_s))
 
 
 # ── Per-verse pipeline ───────────────────────────────────────────────────────
@@ -609,7 +743,7 @@ class PassageTooLong(RuntimeError):
 
 def process_verse(verse, number, total, subtitles=True, output_dir=None, max_total_s=None,
                   translation=False):
-    """Process a single verse: fetch data, render chunk overlays, compose video.
+    """Process a single verse: fetch data, lay out the pages, compose the video.
 
     number is the verse's 1-based position in verses.json (it names the file and
     is stored in the record), or None for a planned reel. output_dir overrides
@@ -656,7 +790,7 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             raise RuntimeError("Audio file is empty")
 
         # 4. Audio duration
-        audio_duration = get_audio_duration(audio_path)
+        audio_duration = get_duration(audio_path)
         log(f"  Audio duration: {audio_duration:.1f}s")
 
         # 4b. Duration gate: abort before any FFmpeg work on a passage too long to post.
@@ -676,19 +810,18 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             translations, translation_credit = fetch_translations(surah, ayah, ayah_end)
 
         # 5. Whisper timing (fatal on failure, before any footage is downloaded)
-        chunk_timings, audio_delay = None, MIN_AUDIO_DELAY_S
+        ayahs, audio_delay = None, MIN_AUDIO_DELAY_S
         if subtitles:
-            # Each ayah is split on its own, so a chunk never joins two of them.
-            chunks = [chunk for text in ayah_texts for chunk in split_into_chunks(text)]
-            chunk_words = [len(overlay.word_units(chunk)) for chunk in chunks]
-            num_text_words = sum(chunk_words)
+            units = [overlay.word_units(text) for text in ayah_texts]
+            num_text_words = sum(map(len, units))
             whisper_segments, speech_onset = transcribe_word_timestamps(audio_path)
             if not 0.6 <= len(whisper_segments) / num_text_words <= 1.6:
                 log(f"  WARNING: Whisper heard {len(whisper_segments)} words for "
-                    f"{num_text_words} text words; chunk timing may drift")
-            chunk_timings = build_whisper_chunk_timings(
-                whisper_segments, chunk_words, _ayah_spans(ayah_texts, per_ayah_durations))
-            audio_delay = max(0.0, MIN_AUDIO_DELAY_S + CHUNK_ANTICIPATION_S - speech_onset)
+                    f"{num_text_words} text words; word timing may drift")
+            timings = iter(build_whisper_chunk_timings(
+                whisper_segments, [1] * num_text_words, _ayah_spans(ayah_texts, per_ayah_durations)))
+            ayahs = [[Word(unit, *next(timings)) for unit in ayah_units] for ayah_units in units]
+            audio_delay = max(0.0, MIN_AUDIO_DELAY_S + ANTICIPATION_S - speech_onset)
             log(f"  Dynamic audio delay: {audio_delay:.3f}s (speech onset: {speech_onset:.3f}s)")
         video_duration = audio_delay + audio_duration + EXTRA_DURATION_S
         log(f"  Video duration: {video_duration:.1f}s (delay: {audio_delay:.2f}s)")
@@ -697,6 +830,12 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
         log("  Fetching background video from Pexels...")
         background = fetch_background_video(query, bg_path)
         time.sleep(API_SLEEP_S)
+        bg_length = get_duration(bg_path)
+        if 2 * DISSOLVE_S < bg_length < video_duration:
+            log(f"  The footage is {bg_length:.0f}s long, so it repeats")
+            loop_path = os.path.join(tmpdir, "loop.mp4")
+            loop_softly(bg_path, loop_path, bg_length)
+            bg_path = loop_path
 
         output_filename = (f"verse_{number:04d}_{surah}_{ayah}.mp4" if number
                            else f"reel_{surah}_{ayah}.mp4")
@@ -706,21 +845,11 @@ def process_verse(verse, number, total, subtitles=True, output_dir=None, max_tot
             footer = overlay.Footer(surah_name_ar, surah_name, ref_label)
             trans_args = None
             if translations is not None:
-                trans_args = (per_ayah_durations, ayah, translations, translation_credit)
-                cum = 0.0
-                for offset, dur in enumerate(per_ayah_durations):
-                    log(f"    ayah {ayah + offset} translation at video t={audio_delay + cum:.2f}s "
-                        f"(audio {cum:.2f}-{cum + dur:.2f}s)")
-                    cum += dur
-            log(f"  Rendering overlays for {len(chunks)} chunks (~{WORDS_PER_CHUNK} words each)...")
-            overlay_paths, overlay_timings = build_overlays(
-                chunks, chunk_timings, audio_duration, footer, tmpdir, translation=trans_args)
-            if not overlay_paths:
-                raise RuntimeError("no overlays were built; per-ayah durations "
-                                   "do not align with the measured audio")
-            log(f"  Composing {len(overlay_paths)} overlays with FFmpeg...")
-            compose_video(bg_path, overlay_paths, overlay_timings, audio_path, output_path,
-                          video_duration, audio_delay)
+                trans_args = ([translations[num] for num in range(ayah, ayah_end + 1)], translation_credit)
+            log(f"  Laying out {num_text_words} words...")
+            tracks = build_screen(ayahs, audio_duration, footer, trans_args)
+            log(f"  Composing {len(tracks[0])} pages with FFmpeg...")
+            compose_video(bg_path, tracks, audio_path, output_path, video_duration, audio_delay)
         else:
             log("  Composing video (no subtitles) with FFmpeg...")
             compose_video_no_subtitles(bg_path, audio_path, output_path, video_duration, audio_delay)
