@@ -18,7 +18,7 @@ from collections import namedtuple
 from functools import lru_cache
 from itertools import pairwise
 from math import ceil, inf
-from operator import attrgetter
+from operator import add, attrgetter
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont, features
 
@@ -311,43 +311,93 @@ def require_drawable(text):
         )
 
 
-def _wrap_latin(text, size, width):
-    font = _latin_font(size)
-    lines, current = [], []
-    for word in text.split():
-        if current and font.getlength(" ".join([*current, word])) > width:
-            lines.append(" ".join(current))
-            current = []
-        current.append(word)
-    return [*lines, " ".join(current)]
+@lru_cache(maxsize=None)
+def _latin_advance(text, size):
+    return _latin_font(size).getlength(text)
+
+
+def _wrap_latin(words, size, width):
+    space = _latin_advance(" ", size)
+    lines, used = [[]], 0
+    for word in words:
+        if lines[-1] and used + _latin_advance(word, size) > width:
+            lines.append([])
+            used = 0
+        lines[-1].append(word)
+        used += _latin_advance(word, size) + space
+    return [" ".join(line) for line in lines]
 
 
 def wrap_translation(text, size):
     """Wrap into as few lines as possible, all of about the same length."""
-    lines = _wrap_latin(text, size, LINE_WIDTH)
+    words = text.split(" ")
+    lines = _wrap_latin(words, size, LINE_WIDTH)
     for width in range(LINE_WIDTH, 0, -20):
-        narrower = _wrap_latin(text, size, width)
+        narrower = _wrap_latin(words, size, width)
         if len(narrower) > len(lines):
             break
         lines = narrower
     return lines
 
 
+def _pause_after(word, following):
+    """What's between two words: 0 the end of a sentence, 1 a semicolon or colon, 2 a comma or dash, 3 nothing."""
+    mark = word.rstrip("\"'\u2019\u201d)]")[-1:] or " "
+    # a question inside a sentence is followed by a small letter: "...?" they will say
+    if mark in ".?!" and not next(filter(str.isalpha, following), "").islower():
+        return 0
+    if mark in ";:":
+        return 1
+    return 2 if mark in ",-" and "i.e." not in word else 3
+
+
+def _cut_translation(text, most):
+    """Cut a text into pages of at most that many lines at the smallest size, without changing it.
+
+    Every page begins with a sentence, even if that leaves the one before it half empty. Only a
+    sentence that's longer than a page by itself is cut: after a semicolon or colon if possible,
+    then after a comma or dash, then anywhere, and never so that one or two words are left alone.
+    """
+    words = text.split(" ")
+    pauses = [_pause_after(*pair) for pair in pairwise(words)] + [0]
+
+    def lines_of(start, end):
+        return len(_wrap_latin(words[start:end], TRANSLATION_FLOOR, LINE_WIDTH))
+
+    places, first = {0: 0}, 0  # where a page may begin, and what is right before it
+    for end, pause in enumerate(pauses, start=1):
+        if pause == 0:
+            if lines_of(first, end) > most:
+                places.update((i, pauses[i - 1]) for i in range(first + 3, end - 2))
+            places[end] = 0
+            first = end
+    best = {0: ((0, 0, 0, 0, 0), ())}  # for every place: how good the best way there is, and where its pages begin
+    for end in sorted(places)[1:]:
+        for start in sorted((place for place in best if place < end), reverse=True):
+            lines = lines_of(start, end)
+            if lines > most:
+                break
+            cost = (places[end] == 3, places[end] == 2, places[end] == 1, 1, lines ** 2)
+            rank = tuple(map(add, best[start][0], cost))
+            if end not in best or rank < best[end][0]:
+                best[end] = (rank, (*best[start][1], start))
+    return [wrap_translation(" ".join(words[i:j]), TRANSLATION_FLOOR)
+            for i, j in pairwise((*best[len(words)][1], len(words)))]
+
+
 def fit_translation_pages(text, budget):
     """Choose a font size and page the text so every page fits the height in budget.
 
     Returns (size, pages) where each page is a list of lines. The largest size
-    whose wrapped text fits one page wins. If even the smallest overflows, its
-    lines are shared out evenly over as many pages as it takes.
+    whose wrapped text fits one page wins. If even the smallest overflows, the
+    text is cut into pages that each begin with a sentence.
     """
     require_drawable(text)
     for size in range(TRANSLATION_SIZE, TRANSLATION_FLOOR - 1, -TRANSLATION_STEP):
         lines = wrap_translation(text, size)
         if translation_height(len(lines), size) <= budget:
             return size, [lines]
-    count = ceil(len(lines) / max(1, budget // _latin_pitch(TRANSLATION_FLOOR)))
-    return TRANSLATION_FLOOR, [lines[i * len(lines) // count:(i + 1) * len(lines) // count]
-                               for i in range(count)]
+    return TRANSLATION_FLOOR, _cut_translation(text, max(1, budget // _latin_pitch(TRANSLATION_FLOOR)))
 
 
 def translation_height(line_count, size):
