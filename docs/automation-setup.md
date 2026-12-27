@@ -240,8 +240,9 @@ python3 auto_post.py --platform youtube # YouTube only
 **"Pillow has no raqm, fribidi support, which Arabic text needs"**
 - Pillow draws Arabic only through its Raqm layout engine, and the render stops without it. On Linux install `libfribidi0`; on macOS `brew install fribidi`; on Windows use WSL. The workflow installs `libfribidi0` itself.
 
-**"Whisper timing failed"**
-- Word timing is required, so the run stops instead of posting text that is out of step with the recitation. Look at the log line that follows for the cause. `av` must stay at the version in `requirements.txt`: `faster-whisper` 1.2.1 cannot open audio with `av` 19.
+**"... is shown whole"**
+- Neither Quran.com nor Whisper could time that ayah, so its words are all white from the start instead of lighting up one by one. The video is still made. The lines before it say why, and the line "Word times" after the results sums up the whole video.
+- If it says "Whisper timing failed", the reason follows on the same line. `av` must stay at the version in `requirements.txt`: `faster-whisper` 1.2.1 cannot open audio with `av` 19.
 
 **"Instagram container status is ERROR"**
 - Meta's Reels specification asks for MP4 or MOV, H.264 with 4:2:0 chroma, AAC at 128 kbps, 23 to 60 fps, the `moov` atom at the front of the file, a duration from 3 seconds to 15 minutes, and at most 300 MB. The renderer produces that format.
