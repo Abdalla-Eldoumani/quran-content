@@ -644,16 +644,15 @@ class BuildScreenTests(unittest.TestCase):
         self.assertEqual([page.turn for page in translation_track], [page.turn for page in ayah_track])
         self.assertEqual(len(last_line), 1)
 
-    def test_a_long_translation_is_shown_in_equal_parts_while_its_ayah_is_recited(self):
+    def test_a_long_translation_is_shown_in_parts_that_stay_as_long_as_they_need(self):
         ayahs = [_spoken("aa bb", 0), _spoken("cc dd", 6)]
+        short, long = " ".join(["word"] * 40) + ".", " ".join(["Word", *["word"] * 119]) + "."
         (ayah_track, translation_track, _), _ = self._build(
-            ayahs, ([" ".join(["word"] * 200), "Another short line."], "Sample Edition"))
+            ayahs, ([f"{short} {long}", "Another short line."], "Sample Edition"))
         turns = [page.turn for page in translation_track]
-        self.assertGreater(len(turns), 2)
+        self.assertEqual(len(turns), 3)
         self.assertEqual(turns[-1], ayah_track[1].turn)
-        parts = [0.0, *turns[1:]]
-        for a, b, c in zip(parts, parts[1:], parts[2:]):
-            self.assertAlmostEqual(b - a, c - b)
+        self.assertAlmostEqual(turns[1], turns[2] / 4, delta=0.05)
 
     def test_the_translation_stands_between_the_ayah_and_the_last_line(self):
         tracks, _ = self._build([_spoken(" ".join([WORLD] * 6))], ([" ".join(["word"] * 60)], "Sample Edition"))
