@@ -24,7 +24,7 @@ The matching is a plain keyword search, and the choice of passage is yours. `--p
 
 A planned reel has to finish in under 60 seconds. The planner downloads the recitation by the reciter you chose and measures it, and a passage that would run long shows as `OVER BUDGET` and can't be picked.
 
-The translation is on unless you pass `--no-translation`. If you pass `--scenery`, use words from nature, so the footage stays free of people and text.
+The translation is on unless you pass `--no-translation`. If you pass `--scenery`, use words from nature. The footage must not show people, animals' faces, crosses, idols, graves or a brand, and nothing in it should move fast behind the words. The renderer passes over a clip whose title names any of that, but a title can leave things out, so look for it in the finished reel.
 
 ## Render it
 
@@ -34,7 +34,7 @@ python3 generate_videos.py --plan output/reels/<slug>/reel_plan.json
 
 This writes the video, its record and the caption files into the reel's own folder. It checks the length again before it encodes anything.
 
-The translation has its own panel under the Arabic, with the credit beneath it, and it changes as each ayah is recited. Open Sans has no glyph for the ayn sign or for the salla Allahu alayhi wa sallam ligature, which 97 ayahs of this translation use, so the renderer refuses a passage that has them. None of the 33 does.
+The translation stands under the ayah in smaller letters and changes with it, and the last line names it. Gentium Book has no letter for the salla Allahu alayhi wa sallam ligature, which 34 ayahs of this translation use, so the renderer refuses a passage that has it. None of the 33 does.
 
 ## Look at it, then post it
 
