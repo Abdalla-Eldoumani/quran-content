@@ -5,7 +5,9 @@ religious text appears in this file.
 """
 
 import importlib.util
+import random
 import unittest
+from itertools import accumulate
 from math import inf
 from unittest import mock
 
@@ -260,6 +262,82 @@ class TranslationFitTests(unittest.TestCase):
         lines = overlay.wrap_translation(" ".join(["word"] * 19), overlay.TRANSLATION_SIZE)
         self.assertGreater(len(lines), 1)
         self.assertGreater(len(lines[-1].split()), 1)
+
+
+def _sentence(count, end=".", **marks):
+    """A sentence of that many words. marks puts a sign after a word, like w5=","."""
+    words = ["Word", *["word"] * (count - 1)]
+    for place, mark in marks.items():
+        words[int(place[1:]) - 1] += mark
+    words[-1] += end
+    return " ".join(words)
+
+
+class TranslationPagesTests(unittest.TestCase):
+    """Pages of three lines at most, which is about thirty words."""
+
+    LINES = 3
+
+    def _pages(self, text):
+        pages = [" ".join(lines) for lines in overlay._cut_translation(text, self.LINES)]
+        self.assertEqual(" ".join(pages), text)
+        return pages
+
+    def _fits(self, text):
+        return len(overlay.wrap_translation(text, overlay.TRANSLATION_FLOOR)) <= self.LINES
+
+    def _lengths(self, text):
+        return [len(page.split()) for page in self._pages(text)]
+
+    def test_a_page_begins_with_a_sentence_even_if_the_one_before_it_is_short(self):
+        self.assertEqual(self._lengths(f"{_sentence(8)} {_sentence(27)}"), [8, 27])
+        self.assertEqual(self._lengths(f"{_sentence(27)} {_sentence(8, '?')} {_sentence(9, '!')}"), [27, 17])
+
+    def test_only_a_sentence_longer_than_a_page_is_ever_cut(self):
+        rng = random.Random(1)
+        cut = 0
+        for _ in range(150):
+            sentences = [_sentence(rng.randint(3, 60), rng.choice(('.', '?', '!', '."', '.]')),
+                                   **{f"w{rng.randint(1, 3)}": rng.choice((",", ";", ":", " -"))})
+                         for _ in range(rng.randint(2, 6))]
+            text = " ".join(sentences)
+            starts = [0, *accumulate(len(sentence) + 1 for sentence in sentences)]
+            place = 0
+            for page in self._pages(text):
+                self.assertTrue(self._fits(page))
+                if place not in starts:
+                    cut += 1
+                    first = max(start for start in starts if start < place)
+                    sentence = text[first:starts[starts.index(first) + 1] - 1]
+                    self.assertFalse(self._fits(sentence))
+                    before, after = text[first:place].split(), text[place:first + len(sentence)].split()
+                    self.assertGreaterEqual(min(len(before), len(after)), 3)
+                place += len(page) + 1
+        self.assertGreater(cut, 50)
+
+    def test_a_long_sentence_is_cut_after_a_semicolon_before_a_comma_before_anything_else(self):
+        self.assertEqual(self._lengths(_sentence(40, w14=";", w20=",")), [14, 26])
+        self.assertEqual(self._lengths(_sentence(40, w14=":", w20=",")), [14, 26])
+        self.assertEqual(self._lengths(_sentence(40, w16=",")), [16, 24])
+        self.assertEqual(self._lengths(_sentence(40, w16=" -")), [17, 24])
+        first, second = self._lengths(_sentence(40))
+        self.assertLessEqual(abs(first - second), 10)
+
+    def test_one_or_two_words_of_a_sentence_are_never_left_alone(self):
+        for marks in ({"w1": ",", "w38": ","}, {"w2": ";", "w39": ";"}):
+            with self.subTest(marks=marks):
+                self.assertGreaterEqual(min(self._lengths(_sentence(40, **marks))), 3)
+
+    def test_a_full_stop_is_not_always_the_end_of_a_sentence(self):
+        for word, following, pause in (("word.", "Word", 0), ('word?"', "[Word", 0), ("word.]", '"Word', 0),
+                                       ('word?"', "they", 3), ("word...", "and", 3), ("[i.e.,", "word", 3),
+                                       ("word;", "word", 1), ("word:", '"Word', 1), ("word,", "word", 2),
+                                       ("-", "word", 2), ("word", "Word", 3)):
+            with self.subTest(word=word, following=following):
+                self.assertEqual(overlay._pause_after(word, following), pause)
+
+    def test_not_even_an_odd_space_is_lost(self):
+        self._pages(f"{_sentence(20)}  {_sentence(20)} \u00a0 {_sentence(20)}")
 
 
 class DrawableTests(unittest.TestCase):
