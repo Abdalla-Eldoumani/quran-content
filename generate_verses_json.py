@@ -5,9 +5,12 @@ Generate verses.json from surah metadata, curated breakpoints, and famous verse 
 Groups verses into meaningful passages (not random single-verse picks).
 Rotates reciters and scenery queries for variety.
 
-The Quran has 6,236 verses across 114 surahs. This script produces ~1,500-2,000
-passage entries that collectively cover every verse, with special attention to
-well-known passages getting their own dedicated entries.
+The Quran has 6,236 verses across 114 surahs. This script writes 1,282 passages
+that together cover every verse, and the well-known ones get an entry of their
+own as well.
+
+A name says what its verses say, because it goes into the title of the video.
+Check it against the whole passage before changing one.
 """
 
 import json
@@ -249,10 +252,10 @@ CURATED_PASSAGES = {
         (97, 103, "Enmity to Jibril"),
         (104, 112, "Abrogation and Jealousy"),
         (113, 119, "Jews and Christians"),
-        (120, 123, "Following Ibrahim"),
+        (120, 123, "The Guidance of Allah"),
         (124, 129, "Ibrahim Builds the Ka'bah"),
         (130, 134, "The Way of Ibrahim"),
-        (135, 141, "Be Muslims"),
+        (135, 141, "We Believe in Allah"),
         (142, 145, "Changing of the Qiblah"),
         (146, 152, "The Qiblah and Remembrance"),
         (153, 157, "Patience and Perseverance"),
@@ -306,7 +309,7 @@ CURATED_PASSAGES = {
         (104, 109, "Enjoin Good"),
         (110, 115, "Best Nation"),
         (116, 120, "Spending and Enemies"),
-        (121, 129, "Battle of Uhud"),
+        (121, 129, "Uhud and Badr"),
         (130, 136, "Do Not Consume Riba"),
         (137, 143, "Travel the Earth"),
         (144, 148, "Muhammad is a Messenger"),
@@ -316,7 +319,7 @@ CURATED_PASSAGES = {
         (172, 176, "Those Who Responded"),
         (177, 180, "Disbelief and Withholding"),
         (181, 186, "Tested in Wealth"),
-        (187, 189, "Covenant of Scholars"),
+        (187, 189, "Covenant of Those Given the Scripture"),
         (190, 195, "Signs in Creation"),
         (196, 200, "Patience and Perseverance"),
     ],
@@ -335,9 +338,9 @@ CURATED_PASSAGES = {
         (50, 53, "Iblis Refuses to Prostrate"),
         (54, 59, "Parables and Destruction"),
         (60, 65, "Musa and Al-Khidr Begin"),
-        (66, 70, "Musa and Al-Khidr: The Boat"),
-        (71, 73, "Musa and Al-Khidr: The Boy"),
-        (74, 78, "Musa and Al-Khidr: The Wall"),
+        (66, 70, "Musa and Al-Khidr: The Condition"),
+        (71, 73, "Musa and Al-Khidr: The Boat"),
+        (74, 78, "Musa and Al-Khidr: The Boy and the Wall"),
         (79, 82, "Al-Khidr Explains"),
         (83, 91, "Dhul-Qarnayn Travels"),
         (92, 98, "Dhul-Qarnayn and Ya'juj Ma'juj"),
@@ -436,18 +439,18 @@ CURATED_PASSAGES = {
         (39, 40, "No One Asked About Sin"),
         (41, 45, "Sinners Seized"),
         (46, 51, "Two Gardens for the God-Fearing"),
-        (52, 55, "Fruits and Springs"),
+        (52, 55, "Every Fruit, Two Kinds"),
         (56, 61, "Untouched Companions"),
         (62, 67, "Two More Gardens"),
-        (68, 73, "Green Gardens"),
+        (68, 73, "Fruit, Palm Trees and Pomegranates"),
         (74, 78, "Untouched by Man or Jinn"),
     ],
     56: [
         (1, 6, "The Event"),
         (7, 10, "Three Groups"),
         (11, 14, "The Foremost"),
-        (15, 26, "Companions of the Right"),
-        (27, 40, "More on the Right"),
+        (15, 26, "Reward of the Foremost"),
+        (27, 40, "Companions of the Right"),
         (41, 48, "Companions of the Left"),
         (49, 56, "All Will Be Gathered"),
         (57, 62, "Creation and Death"),
@@ -534,7 +537,7 @@ FAMOUS_VERSES = [
     (6, 59, 59, "Keys of the Unseen"),
     (6, 162, 163, "My Prayer is for Allah"),
     (7, 56, 56, "Mercy of Allah is Near"),
-    (9, 51, 51, "Nothing Befalls Us"),
+    (9, 51, 51, "Only What Allah Has Decreed for Us"),
     (10, 62, 63, "Friends of Allah: No Fear"),
     (12, 86, 86, "I Complain Only to Allah"),
     (12, 87, 87, "Do Not Despair of Allah's Mercy"),
@@ -555,7 +558,7 @@ FAMOUS_VERSES = [
     (25, 74, 74, "Coolness of Our Eyes"),
     (27, 62, 62, "Who Responds to the Distressed"),
     (28, 24, 24, "Dua of Musa: In Need of Good"),
-    (29, 69, 69, "Strive in Our Way"),
+    (29, 69, 69, "Those Who Strive for Us"),
     (33, 21, 21, "Beautiful Example in the Messenger"),
     (33, 41, 42, "Remember Allah Abundantly"),
     (33, 56, 56, "Salawat upon the Prophet"),
@@ -575,7 +578,7 @@ FAMOUS_VERSES = [
     (53, 39, 40, "Man Gets Only What He Strives For"),
     (57, 4, 4, "He is With You Wherever You Are"),
     (59, 22, 24, "Names of Allah"),
-    (64, 11, 11, "Trust in Allah: Tawakkul"),
+    (64, 11, 11, "Allah Guides the Believing Heart"),
     (65, 2, 3, "Allah Makes a Way Out"),
     (65, 7, 7, "After Hardship: Ease"),
     (67, 1, 2, "Blessed is He: Sovereignty"),
